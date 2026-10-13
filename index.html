@@ -12,7 +12,7 @@
 <div class="app-shell">
   <header class="topbar">
     <div class="brand"><div class="brand-mark">Q<span>·</span></div><div><strong>THE QUARTERMASTER</strong><small>Daily Pass / Draft Review</small></div></div>
-    <div class="top-actions"><button id="home-btn" class="btn ghost" type="button">Home</button>
+    <div class="top-actions"><a class="btn ghost" href="writer/" title="Open distraction-free Timed Writer">Timed Writer ↗</a><button id="home-btn" class="btn ghost" type="button">Home</button>
       <span id="sync-pill" class="pill" title="Cloud sync state">Local only</span>
       <button id="settings-btn" class="btn ghost" type="button">Settings</button><button id="cloud-btn" class="btn ghost" type="button">Cloud <span class="desktop-only">setup</span></button>
       <button id="theme-btn" class="btn icon-btn" type="button" aria-label="Switch colour theme">◐</button>
@@ -33,7 +33,7 @@
     <main class="main-panel">
       <div id="home-screen" class="home-screen" hidden>
         <div class="home-intro"><span class="eyebrow">THE QUARTERMASTER · DAILY PASS</span><h1>Daily Pass</h1><p class="muted">A quiet place for a quick manuscript review.</p></div>
-        <div class="home-actions"><button id="home-open" class="btn primary" type="button">Open editor</button><button id="home-import" class="btn outline" type="button">Import chapter</button><button id="home-new" class="btn ghost" type="button">New chapter</button></div>
+        <div class="home-actions"><a class="btn outline" href="writer/">Open Timed Writer →</a><button id="home-open" class="btn primary" type="button">Open editor</button><button id="home-import" class="btn outline" type="button">Import chapter</button><button id="home-new" class="btn ghost" type="button">New chapter</button></div>
       </div>
       <div id="empty-state" class="empty-state">
         <div class="large-mark">Q</div>
@@ -52,9 +52,11 @@
         <div class="review-layout">
           <section class="pane manuscript-pane">
             <div class="pane-header"><div><b>MANUSCRIPT</b><span id="word-count" class="muted fine">0 words</span></div>
-              <div class="pane-tools"><button id="copy-chapter" class="btn tiny ghost" title="Copy the entire working chapter">Copy all text</button><button id="view-original" class="btn tiny ghost" title="Toggle between working copy and untouched original">View original</button><button id="add-selection-note" class="btn tiny ghost" title="Select text and attach a note">+ Note on selection</button><button id="edit-text" class="btn tiny outline">Edit at position</button></div>
+              <div class="pane-tools"><button id="copy-chapter" class="btn tiny ghost" title="Copy the entire working chapter">Copy all text</button><button id="view-original" class="btn tiny ghost" title="Toggle between working copy and untouched original">View original</button><button id="add-selection-note" class="btn tiny ghost" title="Select text and attach a note">+ Note on selection</button><button id="edit-text" class="btn tiny outline" title="Tap a passage, then edit from that point">Edit here</button></div>
             </div>
+            <div id="edit-position-hint" class="edit-position-hint fine muted" aria-live="polite">Tap a passage to choose where editing begins.</div>
             <div id="manuscript-view" class="manuscript-view" tabindex="0"></div>
+            <button id="edit-selection-fab" class="btn primary" type="button" hidden>Edit here</button>
             <div id="text-editor" class="text-editor" hidden>
               <div class="fine muted">Edit from your selected position, then save. Existing suggestions are checked against the updated wording.</div>
               <textarea id="working-text" spellcheck="true" aria-label="Editable chapter text"></textarea>
@@ -63,7 +65,7 @@
           </section>
           <section class="pane review-pane">
             <div class="pane-header"><div><b>REVIEW QUEUE</b><span id="review-count" class="muted fine">0 notes</span></div><div><button id="import-review" class="btn tiny outline">Import review JSON</button></div></div>
-            <div class="review-control"><select id="review-filter" aria-label="Filter review suggestions"><option value="pending">Pending</option><option value="all">All suggestions</option><option value="later">Later</option><option value="done">Accepted / skipped</option></select><button id="add-note" class="btn tiny ghost">+ Add note</button><button id="undo-btn" class="btn tiny ghost" title="Undo last change">↶ Undo</button></div>
+            <div class="review-control"><select id="review-filter" aria-label="Filter review suggestions"><option value="pending">All pending</option><option value="clear">Mechanical</option><option value="possible">Consider</option><option value="later">Later observations</option><option value="deferred">Saved for later</option><option value="done">Completed / skipped</option><option value="all">All suggestions</option></select><button id="add-note" class="btn tiny ghost">+ Add note</button><button id="undo-btn" class="btn tiny ghost" title="Undo last change">↶ Undo</button></div>
             <div id="review-items" class="review-items"></div>
             <div class="queue-footer"><details class="chapter-notes-panel"><summary>Additional Review Notes (Optional)</summary><textarea id="chapter-review-notes" rows="4" placeholder="e.g. Check coffee/cuffs continuity; watch for repeated gestures."></textarea><p class="muted fine">Saved with this chapter. Included in Copy for ChatGPT.</p></details><button id="copy-prompt" class="btn ghost full">Copy chapter + Daily Pass prompt</button><p class="muted fine">Paste into your dedicated Daily Pass ChatGPT chat; copy the JSON reply into Import review JSON. Nothing is sent automatically.</p></div>
           </section>
@@ -71,7 +73,7 @@
       </div>
     </main>
   </div>
-  <footer class="footer"><span>READ → FIX OBVIOUS → FLAG DOUBT → MOVE ON</span><span id="save-status">Ready · locally saved</span><span class="version-watermark">Daily Pass v1.6</span></footer>
+  <footer class="footer"><span>READ → FIX OBVIOUS → FLAG DOUBT → MOVE ON</span><span id="save-status">Ready · locally saved</span><span class="version-watermark">Daily Pass v1.7</span></footer>
 </div>
 
 <input type="file" id="chapter-file" accept=".txt,.md,text/plain,text/markdown" hidden>
