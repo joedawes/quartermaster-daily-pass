@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quartermaster — Timed Writer</title><style>
+:root{--d:#0b1d1a;--d2:#102722;--p:#eee4c8;--i:#18201d;--l:#2a4840;--g:#c7b56d}*{box-sizing:border-box}html,body{height:100%;margin:0}body{overflow:hidden;background:#081713;color:#eef3ef;font:12px -apple-system,BlinkMacSystemFont,sans-serif}#app{height:100%;display:flex;flex-direction:column}header{height:48px;display:flex;align-items:center;gap:9px;padding:0 12px;background:var(--d);border-bottom:1px solid var(--l)}.brand{font:13px Menlo,monospace;letter-spacing:.06em;color:#f4ecd7}.grow{flex:1}button,select,input{background:var(--d2);color:#eef3ef;border:1px solid #385950;border-radius:5px;padding:5px 8px;font:inherit}button{cursor:pointer}input[type=number]{width:76px}.hidden{display:none!important}#pb{width:80px;height:5px;background:#29423b;border-radius:9px;overflow:hidden}#prog{height:100%;width:0;background:var(--g)}main{flex:1;min-height:0;display:flex;background:#081713}#ew{flex:1;min-width:0;padding:18px 22px 24px;display:flex;justify-content:center;transition:.2s;background:#081713}#paper{width:min(960px,100%);height:100%;background:var(--p);box-shadow:0 12px 42px #0007;position:relative}#editor{width:100%;height:100%;resize:none;border:0;outline:0;background:transparent;color:var(--i);padding:42px 54px 58px;font:18px/1.72 Menlo,Monaco,"Courier New",monospace}#state{position:absolute;right:12px;bottom:9px;color:#6f766f;font:11px Menlo,monospace}#ref{width:360px;min-width:230px;max-width:80vw;position:relative;flex-shrink:0;background:#0d211d;border-left:1px solid var(--l);display:flex;flex-direction:column}#ref.closed{display:none}.rh{height:44px;display:flex;align-items:center;gap:7px;padding:0 9px;border-bottom:1px solid var(--l)}#notes{flex:1;resize:none;border:0;outline:0;background:#10251f;color:#e3e9e5;padding:16px;font:14px/1.55 Menlo,monospace}#pdfp{display:none;flex:1;min-height:0;background:#081713}#pdff{width:100%;height:100%;border:0;background:#081713}.flash #ew{animation:flashMedium .7s infinite}@keyframes f{0%,100%{background:#33000011}50%{background:#c00000cc}}.flash.medium #paper{box-shadow:0 0 0 6px #d00000,0 12px 42px #0007}@media(max-width:850px){.minor{display:none}header{gap:6px;padding:0 7px}#editor{padding:28px 26px;font-size:17px}}
+#dropzone{position:fixed;inset:12px;z-index:999;background:#102722ee;border:3px dashed #c7b56d;border-radius:12px;display:none;align-items:center;justify-content:center;color:#f2e7c9;font:22px Menlo,monospace;pointer-events:none}#dropzone.visible{display:flex}#fullscreen{white-space:nowrap}#hint{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#19372f;color:#f5edda;border:1px solid #56766b;padding:10px 16px;border-radius:7px;display:none;z-index:1000;max-width:90vw;text-align:center}#hint.visible{display:block}
+
+/* Explicit dark surfaces in normal and fullscreen modes. */
+#app:fullscreen,#app:-webkit-full-screen{width:100vw;height:100vh;background:#081713!important;color:#eef3ef}#app:fullscreen main,#app:-webkit-full-screen main,#app:fullscreen #ew,#app:-webkit-full-screen #ew{background:#081713!important}
+html:fullscreen,body:fullscreen,html:-webkit-full-screen,body:-webkit-full-screen{background:#081713}
+#refResize{position:absolute;left:-5px;top:0;bottom:0;width:10px;z-index:8;cursor:col-resize;touch-action:none;background:transparent}
+#refResize:hover,#refResize.dragging{background:#c7b56d77}
+body.resizing,body.resizing *{cursor:col-resize!important;user-select:none!important}
+
+
+/* Custom PDF viewer: the dark area is ours, not Safari's grey PDF chrome. */
+#pdfp{flex-direction:column;background:#081713!important}
+#pdfbar{display:flex;align-items:center;gap:8px;padding:8px 10px;background:#102722;border-bottom:1px solid #2a4840;flex-shrink:0}
+#pdfbar button{min-width:27px}
+#pdfzoom{min-width:50px;text-align:center;color:#e5e9dc}
+#pdfscroll{flex:1;min-height:0;overflow:auto;background:#081713;padding:20px 16px;text-align:center}
+#pdfpages{display:flex;flex-direction:column;align-items:center;gap:18px}
+#pdfpages canvas{display:block;max-width:none;background:white;box-shadow:0 5px 20px #0009}
+#pdfmessage{color:#d8e2d8;font:13px/1.6 -apple-system,sans-serif;padding:20px}
+body.resizing #pdfscroll{pointer-events:none}
+
+/* v6 pressure intensity and typewriter scroll */
+#scrollSettings{display:flex;align-items:center;gap:6px}
+#scrollSettings select{max-width:76px}
+#pressureCustom{width:58px}
+.flash.low #ew{animation:flashLow 1.2s infinite}
+.flash.medium #ew{animation:flashMedium .7s infinite}
+.flash.high #ew{animation:flashHigh .35s infinite}
+.flash.high #paper{box-shadow:0 0 0 10px #ff1111,0 0 48px 12px #f00a}
+.flash.low #paper{box-shadow:0 0 0 3px #8d2828,0 12px 42px #0007}
+@keyframes flashLow{0%,100%{background:#081713}50%{background:#702a2a}}
+@keyframes flashMedium{0%,100%{background:#081713}50%{background:#bd1111}}
+@keyframes flashHigh{0%,100%{background:#081713}50%{background:#ff0000}}
+#caretMirror{position:absolute;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;word-wrap:break-word;left:-99999px;top:0}
+
+/* Optional, unobtrusive time-up reminder in the top bar only. */
+#timeUpControl{display:flex;align-items:center;gap:5px;white-space:nowrap;color:#d5e4d9}
+#timeUpControl input{accent-color:#c7b56d}
+header.time-up{animation:timeUpGlow 1.7s ease-in-out infinite}
+header.time-up #clock{color:#f6e5a4;cursor:pointer;text-decoration:underline dotted;text-underline-offset:4px}
+@keyframes timeUpGlow{0%,100%{background:#0b1d1a;box-shadow:inset 0 -2px 0 #4c7868}50%{background:#27463e;box-shadow:inset 0 -3px 0 #b7a56b}}
+@media(prefers-reduced-motion:reduce){header.time-up{animation:none;background:#27463e;box-shadow:inset 0 -3px 0 #b7a56b}}
+
+#recoveryOverlay{position:fixed;inset:0;background:#000c;z-index:1500;display:flex;align-items:center;justify-content:center;padding:22px}
+#recoveryBox{width:min(1050px,96vw);height:min(770px,92vh);display:flex;flex-direction:column;gap:10px;background:#102722;border:1px solid #57766a;border-radius:12px;padding:18px;color:#eee4c8;box-shadow:0 18px 60px #000b;font-size:13px}
+.recoveryTop,.recoveryActions,.recoveryFooter{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.recoveryTop{justify-content:space-between}.recoveryLayout{display:flex;gap:12px;min-height:0;flex:1}#recoveryList{width:280px;flex-shrink:0;overflow:auto;border:1px solid #385950;border-radius:6px}#recoveryList button{display:block;width:100%;border:0;border-bottom:1px solid #385950;text-align:left;border-radius:0;padding:11px;white-space:normal}#recoveryList button.active{background:#486a5b}.recoveryPreview{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;gap:8px}#recoveryText{flex:1;min-height:0;width:100%;resize:none;background:#eee4c8;color:#18201d;border:0;border-radius:5px;padding:14px;font:13px/1.6 Menlo,monospace}#recoveryHelp,#recoveryMeta,.recoveryCaution{margin:0;color:#c9d3cb}.recoveryCaution{font-size:11px}.importButton{display:inline-block;cursor:pointer;background:#102722;color:#eef3ef;border:1px solid #385950;border-radius:5px;padding:6px 8px}#backupReminder{position:fixed;z-index:1002;bottom:12px;left:50%;transform:translateX(-50%);background:#254d40;color:#fff2d7;padding:10px 13px;border:1px solid #c7b56d;border-radius:8px;box-shadow:0 4px 20px #0009;white-space:nowrap}#state{cursor:pointer;text-decoration:underline dotted} @media(max-width:700px){.recoveryLayout{flex-direction:column}#recoveryList{width:100%;max-height:130px}#recoveryBox{padding:10px}#backupReminder{white-space:normal;width:90vw}}
+</style>
+<style>
+.draftbar{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:8px 10px;background:#102722;border-bottom:1px solid #385950;min-height:43px}
+.draftbar .back-link{color:#eee4c8;text-decoration:none;padding:6px 8px;border:1px solid #385950;border-radius:6px}
+.draft-label{display:flex;gap:5px;align-items:center}.draft-label select{max-width:190px}.draftstatus{margin-left:auto;color:#cddbd0;font:11px Menlo,monospace}
+header{height:auto;min-height:48px;flex-wrap:wrap;padding:7px 10px;gap:7px}header.time-up{animation:timeUpAmber 1.05s ease-in-out infinite!important;border-bottom:4px solid #ff9e21!important}header.time-up #clock{color:#ffdd81;font-weight:900;font-size:20px;text-decoration:none}header.time-up button{box-shadow:inset 0 -1px #ed982e}
+@keyframes timeUpAmber{0%,100%{background:#2c2415;box-shadow:inset 0 0 0 2px #9f5713}50%{background:#aa5405;box-shadow:inset 0 0 0 4px #ffd044}}
+#recoveryOverlay{z-index:2500}#recoveryBox{height:min(800px,96vh)}.recoveryPreview{min-width:0;flex:1}.recoveryPreview textarea{flex:1;min-height:120px;width:100%;background:#eee4c8;color:#18201d;border:0;border-radius:5px;padding:10px;font:13px/1.5 Menlo,monospace;resize:none}
+.recoveryLayout{display:flex;gap:10px;min-height:0;flex:1}.recoveryActions select{max-width:210px}.recoveryHelp{color:#cddbd0}
+#sessionsOverlay,#cloudOverlay{position:fixed;inset:0;z-index:2600;background:#000b;display:flex;align-items:center;justify-content:center;padding:15px}
+.sessionbox{max-width:720px;width:min(100%,720px);max-height:90vh;overflow:auto;background:#102722;border:1px solid #57766a;padding:18px;border-radius:12px;display:flex;flex-direction:column;gap:12px}
+#sessionRows{max-height:60vh;overflow:auto}.sessionrow{padding:9px 4px;border-bottom:1px solid #385950}.sessionrow small{display:block;color:#bccdc3}
+#sessionSummary{position:fixed;right:16px;bottom:17px;background:#284d3e;color:#f8ebc5;border:1px solid #be9c54;padding:13px;border-radius:8px;z-index:1100;cursor:pointer;max-width:min(90vw,450px)}
+.dangerstatus{color:#ffb85f!important;font-weight:bold}#state{font-size:10px;max-width:60%;text-align:right}
+#editor{overscroll-behavior:contain}
+@media(max-width:900px){#draftStatus{margin-left:0;width:100%;text-align:left}.draftbar{gap:5px}.draftbar button{padding:7px}.recoveryLayout{flex-direction:column} .draft-label select{max-width:140px}}
+@media(prefers-reduced-motion:reduce){header.time-up{animation:none!important;background:#805018!important}}
+</style>
+</head><body><div id="app"><header><div class="brand">TIMED WRITER · QM v1</div><span>Time <strong id="clock">30:00</strong></span><select id="tp"><option value="300">5 min</option><option value="600">10 min</option><option value="900">15 min</option><option value="1200">20 min</option><option value="1800" selected>30 min</option><option value="custom">Custom</option></select><input id="ct" class="hidden" type="number" min="1" value="25"><button id="start">Start</button><button id="reset" class="minor">Reset</button><label id="timeUpControl" title="Subtle toolbar reminder when the session ends"><input type="checkbox" id="timeUpToggle" checked> Time-up glow</label><select id="glowDuration" title="How long the time-up glow lasts"><option value="5">5 sec</option><option value="10">10 sec</option><option value="20">20 sec</option><option value="indefinite" selected>Until dismissed</option></select><span>Words <strong id="words">0</strong><span id="tl"></span></span><select id="target" class="minor"><option value="0">No target</option><option>250</option><option>500</option><option>750</option><option>1000</option><option>1500</option><option>2000</option><option value="custom">Custom</option></select><input id="cTarget" class="hidden" type="number" min="1" value="1000"><div id="pb" class="minor"><div id="prog"></div></div><div class="grow"></div><div id="scrollSettings"><span class="minor">Scroll</span><select id="scrollMode" title="Typewriter scrolling"><option value="off">Off</option><option value="40">40%</option><option value="60" selected>60%</option><option value="75">75%</option></select></div><span class="minor">Pressure</span><select id="pressure"><option>5</option><option>10</option><option selected>20</option><option>30</option><option>40</option><option>50</option><option value="60">60</option><option value="custom">Custom</option><option value="off">Off</option></select><input id="pressureCustom" class="hidden" type="number" min="1" max="3600" value="25" title="Seconds"><select id="intensity" title="Flash intensity"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><button id="rb">Reference</button><button id="fullscreen" title="Fullscreen (Esc to exit)">⛶ Full screen</button><button id="history" title="Browse timestamped recovery copies">Recovery</button><button id="save">Save .txt</button></header>
+<div class="draftbar"><a href="../" class="back-link">← Editor / Home</a>
+<label class="draft-label">Draft <select id="draftSelect" aria-label="Writing draft"></select></label>
+<button id="draftNew">+ New</button><button id="draftRename">Rename</button>
+<button id="draftImport">Import .txt</button><input id="draftFile" type="file" accept=".txt,text/plain" hidden>
+<button id="checkpoint">Save Checkpoint</button>
+<button id="editorTransfer" title="Creates a new Editor chapter without altering this draft">Create New Chapter in Editor</button>
+<button id="sessionsButton">Sessions</button>
+<button id="cloudButton">Cloud</button>
+<span class="draftstatus" id="draftStatus" aria-live="polite">Starting…</span></div><main><div id="ew"><div id="paper"><textarea id="editor" spellcheck="true" placeholder="Start writing…"></textarea><div id="state">autosaved locally</div></div></div><aside id="ref" class="closed"><div id="refResize" title="Drag to resize reference panel" role="separator" aria-label="Resize reference panel"></div><div class="rh"><button id="nt">Notes</button><button id="pt">PDF</button><div class="grow"></div><input id="pf" class="hidden" type="file" accept="application/pdf"><button id="op">Open PDF</button><button id="cr">×</button></div><textarea id="notes" placeholder="Paste notes here…"></textarea><div id="pdfp">
+<div id="pdfbar"><button id="zoomout" title="Zoom out">−</button><span id="pdfzoom">Fit</span><button id="zoomin" title="Zoom in">+</button><button id="zoomfit" title="Fit to panel">Fit</button><span class="grow"></span><span id="pdfcount"></span></div>
+<div id="pdfscroll"><div id="pdfmessage">Drop a PDF to view it here.</div><div id="pdfpages"></div></div>
+</div></aside></main></div><div id="recoveryOverlay" class="hidden" role="dialog" aria-modal="true" aria-label="Recovery history"><div id="recoveryBox">
+<div class="recoveryTop"><strong>RECOVERY HISTORY</strong><button id="closeRecovery">Close</button></div>
+<p class="recoveryHelp">Each draft has its own recoverable versions. Restoring always protects your current text first.</p>
+<div class="recoveryActions"><label>Draft <select id="recoveryDraft"></select></label><label>Version <select id="recoveryVersion"></select></label><button id="pinVersion">Pin version</button></div>
+<div id="recoveryMeta" class="recoveryHelp">Choose a version</div>
+<div class="recoveryLayout"><div class="recoveryPreview"><strong>Selected backup</strong><textarea id="recoveryText" readonly></textarea></div><div class="recoveryPreview"><strong>Current draft (compare)</strong><textarea id="recoveryCompare" readonly></textarea></div></div>
+<div class="recoveryActions"><button id="restoreSnapshot">Restore safely</button><button id="downloadSnapshot">Export selected .txt</button><button id="downloadCurrent">Export current .txt</button></div>
+<div class="recoveryFooter"><button id="exportAll">Export full recovery archive (.json)</button><label class="importButton">Import archive<input type="file" id="importArchive" accept="application/json,.json" hidden></label></div>
+<p class="recoveryCaution">Browser data can be cleared by Safari. Keep regular .txt and recovery archive exports outside the browser.</p></div></div>
+<div id="sessionsOverlay" class="hidden" role="dialog" aria-modal="true"><div class="sessionbox"><div class="recoveryTop"><strong>Writing sessions</strong><button id="sessionsClose">Close</button></div><div id="sessionRows"></div></div></div>
+<div id="cloudOverlay" class="hidden" role="dialog" aria-modal="true"><div class="sessionbox"><div class="recoveryTop"><strong>Cloud backups</strong><button id="cloudClose">Close</button></div><p id="cloudInfo">Checking Supabase…</p><label>Email for login link <input type="email" id="cloudEmail" placeholder="you@example.com"></label><button id="cloudSignIn">Email sign-in link</button><button id="cloudSignOut">Sign out</button><button id="cloudNow">Cloud backup now</button><button id="cloudPull">Check other devices</button><button id="cloudFork">Save conflict as new draft</button><p class="recoveryCaution">Uses the same Supabase account as Daily Pass, with separate Timed Writer tables.</p></div></div>
+<div id="backupReminder" class="hidden">Keep an external copy of your writing. <button id="reminderSave">Export .txt</button><button id="reminderDismiss">Later</button></div>
+<div id="sessionSummary" class="hidden" aria-live="polite"></div>
+<div id="dropzone">Drop PDF to open reference</div><div id="hint" role="status"></div>
+<script src="../config.js"></script><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="writer.js" defer></script></body></html>
