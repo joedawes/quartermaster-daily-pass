@@ -1,5 +1,5 @@
 'use strict';
-/* Quartermaster Timed Writer 1.0; separate storage from Daily Pass. */
+/* Quartermaster Timed Writer 2.2; IndexedDB reconnection and accurate save status. */
 const $ = id => document.getElementById(id);
 const ed = $('editor'), app = $('app');
 const uuid=()=>globalThis.crypto?.randomUUID?.()||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const v=Math.floor(Math.random()*16);return(c==='x'?v:(v&3|8)).toString(16);});
@@ -28,16 +28,53 @@ async function openDB(){return new Promise((resolve,reject)=>{const q=indexedDB.
   const a=d.createObjectStore('drafts',{keyPath:'id'});a.createIndex('updatedAt','updatedAt');
   const b=d.createObjectStore('versions',{keyPath:'id'});b.createIndex('draftId','draftId');b.createIndex('createdAt','createdAt');
   const c=d.createObjectStore('sessions',{keyPath:'id'});c.createIndex('draftId','draftId');
-};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});}
-async function all(store){const tx=db.transaction(store,'readonly');return reqP(tx.objectStore(store).getAll());}
-async function get(store,id){return reqP(db.transaction(store,'readonly').objectStore(store).get(id));}
-async function put(store,val){const tx=db.transaction(store,'readwrite'),done=txDone(tx);tx.objectStore(store).put(val);await done;return val;}
-async function putMany(store,values){if(!values.length)return;const tx=db.transaction(store,'readwrite'),done=txDone(tx);for(const x of values)tx.objectStore(store).put(x);await done;}
-async function delMany(store,keys){if(!keys.length)return;const tx=db.transaction(store,'readwrite'),done=txDone(tx);for(const k of keys)tx.objectStore(store).delete(k);await done;}
+};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error||Error('Could not open the local recovery database'));q.onblocked=()=>reject(Error('Another tab is blocking the recovery database. Close older Writer tabs and try again.'));});}
+let dbOpening=null;
+function closedDatabaseError(e){return e?.name==='InvalidStateError'||/database connection is closing|connection is closing|database is closed|connection was closed|connection closing|not a valid transaction/i.test(String(e?.message||''));}
+async function ensureDB(reopen=false){
+ if(reopen&&db){try{db.close();}catch(_){} db=null;}
+ if(db)return db;
+ if(!dbOpening){dbOpening=openDB().then(conn=>{
+   db=conn;
+   conn.onclose=()=>{if(db===conn){db=null;localStatus='Local storage reconnecting…';showStatus();}};
+   conn.onversionchange=()=>{try{conn.close();}catch(_){}if(db===conn)db=null;notice('Another tab changed browser storage. The Writer will reconnect before saving.',true);};
+   return conn;
+ }).finally(()=>{dbOpening=null;});}
+ return dbOpening;
+}
+// Retry ONLY a transaction that failed because Safari closed its IndexedDB handle.
+// A new IndexedDB connection accesses the same persistent database and does not reset any drafts.
+async function runTx(table,mode,work){
+ for(let attempt=0;attempt<2;attempt++){
+  const conn=await ensureDB(attempt>0);
+  let tx=null,done=null;
+  try{
+   tx=conn.transaction(table,mode);
+   done=txDone(tx);
+   let result;
+   try{result=await work(tx.objectStore(table),tx);}catch(err){try{tx.abort();}catch(_){}await done.catch(()=>{});throw err;}
+   await done;
+   return result;
+  }catch(err){if(attempt===1||!closedDatabaseError(err))throw err;}
+ }
+}
+async function all(store){return runTx(store,'readonly',os=>reqP(os.getAll()));}
+async function get(store,id){return runTx(store,'readonly',os=>reqP(os.get(id)));}
+async function put(store,val){await runTx(store,'readwrite',os=>{os.put(val);return val;});return val;}
+async function putMany(store,values){if(!values.length)return;await runTx(store,'readwrite',os=>{for(const x of values)os.put(x);});}
+async function delMany(store,keys){if(!keys.length)return;await runTx(store,'readwrite',os=>{for(const k of keys)os.delete(k);});}
 function writerText(){return ed.value;}
 function showStatus(){const local=$('state'),badge=$('draftStatus');local.textContent=localStatus;let cloud=' · Cloud not connected';
- if(sb&&user){if(selected?.cloudConflict)cloud=' · CLOUD CONFLICT';else if(!navigator.onLine)cloud=' · Waiting for connection';else if(cloudBusy)cloud=' · Cloud backup running';else if(cloudError)cloud=' · Backup FAILED';else if(selected?.cloudPending)cloud=' · Cloud backup pending';else cloud=' · Cloud backup complete';}
- badge.textContent=localStatus+cloud;badge.classList.toggle('dangerstatus',/FAIL|CONFLICT|pending|Waiting/i.test(badge.textContent));
+ if(sb&&user){
+  if(selected?.cloudConflict)cloud=' · CLOUD CONFLICT';
+  else if(!navigator.onLine)cloud=' · Waiting for connection';
+  else if(cloudBusy)cloud=' · Cloud backup running';
+  else if(cloudError)cloud=' · Cloud backup FAILED';
+  else if(/FAILED|reconnecting/i.test(localStatus))cloud=' · Cloud status unconfirmed';
+  else if(selected?.cloudPending || selected?.cloudLastText!==ed.value || (selected?.cloudRev??-1)<0)cloud=' · Cloud backup pending';
+  else cloud=' · Cloud backup complete';
+ }
+ badge.textContent=localStatus+cloud;badge.classList.toggle('dangerstatus',/FAIL|CONFLICT|pending|Waiting|unconfirmed|reconnecting/i.test(badge.textContent));
 }
 function noteError(message){localStatus='SAVE FAILED — export .txt';showStatus();notice(message,true);}
 function emergencySave(){if(!selectedId)return false;try{localStorage.setItem(sessionTextKey(selectedId),JSON.stringify({draftId:selectedId,tab:tabToken,text:ed.value,updatedAt:now(),baseRevision:localRevision}));return true;}catch(e){noteError('Emergency browser save failed. Export your text now.');return false;}}
@@ -49,19 +86,20 @@ function selectedVersion(){return selectedId?drafts.find(x=>x.id===selectedId):n
 function emptyDraft(name){return {id:uuid(),name:name||'Untitled draft',text:'',notes:'',revision:0,createdAt:now(),updatedAt:now(),cloudRev:-1,cloudPending:true,cloudConflict:false,cloudLastText:null,cloudLastName:null,cloudLastNotes:null};}
 async function addDraft(name,text='',notes=''){const d=emptyDraft(name);d.text=text;d.notes=notes;await put('drafts',d);drafts.push(d);await switchTo(d.id);if(text)await checkpoint('imported',false);return d;}
 function saveLocally(){writingDirty=true;lastInputAt=now();localStatus='Saving locally…';showStatus();emergencySave();clearTimeout(saveTimer);saveTimer=setTimeout(()=>flushSave(),200);}
-async function flushSave(force=false){clearTimeout(saveTimer);if(!selectedId||!db)return true;
+async function flushSave(force=false){clearTimeout(saveTimer);if(!selectedId)return false;
   if(!force&&!writingDirty)return true;
   const id=selectedId,text=ed.value,notes=$('notes').value,name=selected.name;
   // All per-tab saves are serialised. Across tabs, IndexedDB enforces a revision check.
   savePromise=savePromise.catch(()=>{}).then(async()=>{
     const expected=drafts.find(d=>d.id===id)?.revision ?? localRevision;
-    const tx=db.transaction('drafts','readwrite'),done=txDone(tx),store=tx.objectStore('drafts');
-    const old=await reqP(store.get(id));
-    if(!old){tx.abort();throw Error('Draft missing from storage.');}
-    if(old.revision!==expected){tx.abort();await done.catch(()=>{});return {conflict:true,old};}
-    if(old.text===text&&old.notes===notes&&old.name===name){await done;return {saved:old};}
-    const updated={...old,text,notes,name,updatedAt:now(),revision:old.revision+1,cloudPending:old.cloudPending||text!==old.cloudLastText||name!==old.cloudLastName||notes!==old.cloudLastNotes};
-    store.put(updated);await done;return {saved:updated};
+    return runTx('drafts','readwrite',async store=>{
+     const old=await reqP(store.get(id));
+     if(!old)throw Error('Draft missing from storage.');
+     if(old.revision!==expected)return {conflict:true,old};
+     if(old.text===text&&old.notes===notes&&old.name===name)return {saved:old};
+     const updated={...old,text,notes,name,updatedAt:now(),revision:old.revision+1,cloudPending:old.cloudPending||text!==old.cloudLastText||name!==old.cloudLastName||notes!==old.cloudLastNotes};
+     store.put(updated);return {saved:updated};
+    });
   }).then(async result=>{
     if(result.conflict){
       // Never overwrite an edit from a second tab. Preserve this tab as a new draft.
@@ -166,7 +204,8 @@ async function initCloud(){const cfg=cloudConfig();if(!cfg.url||!cfg.key){cloudI
  if(user){cloudInfo('Signed in as '+user.email+' · checking other devices');await checkCloud();}else cloudInfo('Cloud configured, but you are not signed in. Sign in here or in the Editor.');
  }catch(e){cloudInfo('Supabase connection unavailable: '+e.message);}
 }
-async function updateMeta(id,patch){const tx=db.transaction('drafts','readwrite'),done=txDone(tx),store=tx.objectStore('drafts');const value=await reqP(store.get(id));if(value){Object.assign(value,patch);store.put(value);}await done;
+async function updateMeta(id,patch){
+ const value=await runTx('drafts','readwrite',async store=>{const v=await reqP(store.get(id));if(v){Object.assign(v,patch);store.put(v);}return v;});
  if(value){const i=drafts.findIndex(d=>d.id===id);if(i>=0)drafts[i]=value;if(id===selectedId){selected=value;localRevision=value.revision;}}
  return value;
 }
@@ -202,9 +241,9 @@ async function checkCloud(){if(!sb||!user||cloudBusy||!navigator.onLine)return;t
  if(!selectedId&&drafts.length)await switchTo(drafts[0].id);
  renderDraftSelect();if(differences)cloudInfo(`${differences} cloud/local difference(s): neither version was overwritten. Open Recovery to inspect cloud copies; cloud uploads are blocked for affected drafts.`);
  else cloudInfo(`${added?'Imported '+added+' draft(s) from cloud. ':''}Connected as ${user.email}. Local writing remains independent until backed up.`);
- }catch(e){cloudInfo('Cloud check failed: '+e.message);}
+ }catch(e){if(closedDatabaseError(e))localStatus='Local storage reconnecting…';cloudInfo('Cloud check failed: '+e.message+' — local storage will retry on the next check.');}
 }
-async function cloudSync(force=false){if(!db||!sb||!user||cloudBusy)return;if(!navigator.onLine){cloudInfo('Waiting for connection. Locally saved drafts and backups remain available.');return;}
+async function cloudSync(force=false){if(!sb||!user||cloudBusy)return;if(!navigator.onLine){cloudInfo('Waiting for connection. Locally saved drafts and backups remain available.');return;}
  if(!(await flushSave(true))){cloudError=true;cloudInfo('Cloud backup stopped: local save was not confirmed. Export .txt before retrying.');return;}cloudBusy=true;showStatus();let uploaded=0,conflicts=0;
  try{const list=await all('drafts');for(const draft of list){if(draft.cloudConflict)continue;
   if(!draft.cloudPending&&draft.cloudRev>=0&&!force)continue;
@@ -415,7 +454,7 @@ function fullState(){$('fullscreen').textContent=(document.fullscreenElement||do
 // ----- Keyboard and interface wiring -----
 function setSetting(key,value){try{localStorage.setItem('qm_writer_setting_'+key,String(value));}catch(e){notice('Some preferences could not be stored. Your manuscript saves separately.',true);}}
 function loadSetting(key,defaultValue){return localStorage.getItem('qm_writer_setting_'+key)??defaultValue;}
-async function initialize(){try{db=await openDB();}catch(e){noteError('Browser recovery database unavailable. Do not write here until you can export to .txt. '+e.message);return;}
+async function initialize(){try{await ensureDB();}catch(e){noteError('Browser recovery database unavailable. Do not write here until you can export to .txt. '+e.message);return;}
  drafts=await all('drafts');if(!drafts.length){const d=emptyDraft('Draft 1');await put('drafts',d);drafts.push(d);}
  const id=localStorage.getItem('qm_writer_active_draft');await switchTo(drafts.some(x=>x.id===id)?id:drafts[0].id);
  // Re-establish dedup timestamps from existing history; never rewrite legacy data.
@@ -432,7 +471,7 @@ $('draftRename').onclick=async()=>{if(!selected)return;const name=prompt('Rename
 $('draftImport').onclick=()=>$('draftFile').click();$('draftFile').onchange=async e=>{try{await importTxt(e.target.files?.[0]);}catch(error){notice('Import failed: '+error.message,true);}e.target.value='';};
 $('checkpoint').onclick=async()=>{try{await checkpoint('manual',true);}catch(e){notice('Checkpoint failed: '+e.message,true);}};
 $('save').onclick=()=>downloadTxt(ed.value,fileName(selected?.name)+' '+stamp(now())+'.txt');
-$('history').onclick=openRecovery;$('state').onclick=openRecovery;
+$('history').onclick=()=>void openRecovery().catch(e=>noteError('Recovery history could not open: '+e.message));$('state').onclick=()=>void openRecovery().catch(e=>noteError('Recovery history could not open: '+e.message));
 $('recoveryDraft').onchange=recoveryFillVersions;$('recoveryVersion').onchange=recoverySelect;
 $('closeRecovery').onclick=()=>$('recoveryOverlay').classList.add('hidden');
 $('restoreSnapshot').onclick=safeRestore;
@@ -483,8 +522,8 @@ document.addEventListener('fullscreenchange',()=>{$('fullscreen').textContent=do
 window.addEventListener('keydown',e=>{const shortcut=e.metaKey||e.ctrlKey;if(shortcut&&e.key.toLowerCase()==='s'){e.preventDefault();$('save').click();}
  if(shortcut&&e.key==='Enter'){e.preventDefault();startTimer();}if(shortcut&&e.shiftKey&&e.key.toLowerCase()==='r'){e.preventDefault();$('rb').click();}});
 window.addEventListener('online',()=>{cloudInfo('Connection restored; retrying pending cloud backups.');void checkCloud().then(()=>cloudSync());});
-window.addEventListener('focus',()=>{if(user)void checkCloud();});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){emergencySave();void flushSave(true).then(()=>addVersion(selectedId,ed.value,'tab-hidden'));}else if(user)void checkCloud();});
+window.addEventListener('focus',()=>{void ensureDB().then(()=>{if(user)return checkCloud();}).catch(e=>noteError('Local recovery storage could not reconnect: '+e.message));});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){emergencySave();void flushSave(true).then(ok=>{if(ok)return addVersion(selectedId,ed.value,'tab-hidden');}).catch(e=>noteError('Background recovery failed: '+e.message));}else void ensureDB().then(()=>{if(user)return checkCloud();}).catch(e=>noteError('Local recovery storage could not reconnect: '+e.message));});
 window.addEventListener('pagehide',()=>{emergencySave();void flushSave(true);});
 // Intentionally never auto-restore from a different tab or from Supabase.
 setInterval(()=>{if(run){const p=$('pressure').value;if(p==='off'||!ed.value||now()-last<(p==='custom'?Number($('pressureCustom').value)||25:Number(p))*1000){app.classList.remove('flash');}
