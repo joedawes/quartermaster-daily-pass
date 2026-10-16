@@ -1,5 +1,5 @@
 'use strict';
-/* Quartermaster Timed Writer 2.2; IndexedDB reconnection and accurate save status. */
+/* Quartermaster Timed Writer 2.4; resilient automatic cloud uploads and status. */
 const $ = id => document.getElementById(id);
 const ed = $('editor'), app = $('app');
 const uuid=()=>globalThis.crypto?.randomUUID?.()||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const v=Math.floor(Math.random()*16);return(c==='x'?v:(v&3|8)).toString(16);});
@@ -10,12 +10,13 @@ const fileName=s=>String(s||'Draft').replace(/[^\w .-]/g,'').replace(/\s+/g,'_')
 const copy=x=>JSON.parse(JSON.stringify(x));
 const DB_NAME='quartermaster-timed-writer-v1', DB_VERSION=1, EMERGENCY_PREFIX='qm_writer_emergency_v1_';
 const CLOUD_CFG_KEY='quartermaster_daily_cloud_v1';
-const TIME_2M=120000, TIME_15M=900000, DAY=86400000;
+const TIME_2M=120000, TIME_15M=900000, CLOUD_RETRY=60000, DAY=86400000;
 let db=null, drafts=[], selectedId=null, selected=null, localRevision=0, savePromise=Promise.resolve(), saveTimer=null, writingDirty=false;
 let lastSavedText='', lastSnapshotText=new Map(), lastSnapshotAt=new Map(), lastLongAt=new Map(), lastCloudAt=new Map();
 let lastInputAt=0, lastExportAt=now(), lastReminderSnooze=0;
 let run=false, rem=1800, tickTimer=null, runUntil=0, sessionEnded=false, sessionStart=null, activeDuration=0, activeSince=0, last=now(), glowTimeout=null;
 let sb=null, user=null, cloudBusy=false, cloudError=false, pendingCloud=false, cloudMessage='', loadingDraft=false, availableRemote=[];
+let nextAutoCloudAt=0, lastConfirmedCloudAt=Number(localStorage.getItem('qm_writer_last_cloud_success_v1'))||0;
 const tabToken=uuid(), sessionTextKey=id=>EMERGENCY_PREFIX+id+'_'+tabToken;
 let localStatus='Starting…';
 let noticeTimeout=null;
@@ -163,7 +164,6 @@ async function scheduledSave(){if(!db||!selectedId)return;const time=now();if(wr
   const latest=await versionsFor(selectedId);const newest=latest[0];const text=ed.value;
   if((!newest||newest.text!==text)&&time-(lastLongAt.get(selectedId)||0)>=TIME_15M){await addVersion(selectedId,text,'long-term');}
   else if((!newest||newest.text!==text)&&time-(lastSnapshotAt.get(selectedId)||0)>=TIME_2M){await addVersion(selectedId,text,'2-minute');}
-  if(time-(lastCloudAt.get(selectedId)||0)>=TIME_15M&&selected.cloudPending){await addVersion(selectedId,text,'cloud-backup');pendingCloud=true;void cloudSync();}
  }
  if(time-lastExportAt>TIME_15M&&time>lastReminderSnooze&&ed.value.trim())$('backupReminder').classList.remove('hidden');
 }
@@ -196,12 +196,26 @@ function resetTimer(){clearTimeUp();if(run){activeDuration+=now()-activeSince;st
 // ----- Cloud: separate from the Editor's editor_workspace table. -----
 function cloudConfig(){let cfg={};try{cfg=JSON.parse(localStorage.getItem(CLOUD_CFG_KEY)||'{}');}catch(_){ }const pub=window.QM_CLOUD_CONFIG||{};return {url:cfg.url||pub.url,key:cfg.key||pub.publishableKey};}
 function cloudInfo(message){cloudMessage=message;$('cloudInfo').textContent=message;showStatus();}
+function cloudConfirmedInfo(){
+ const el=$('cloudLastConfirmed');if(!el)return;
+ el.textContent=lastConfirmedCloudAt
+   ? 'Last confirmed upload from this browser: '+new Date(lastConfirmedCloudAt).toLocaleString()+' (not necessarily the current draft).'
+   : 'No confirmed cloud upload recorded by this browser yet.';
+}
+function cloudWorkPending(){return writingDirty||pendingCloud||drafts.some(d=>!d.cloudConflict&&(d.cloudPending||d.cloudRev<0));}
+// The browser may suspend the app for longer than a timer interval. Calling this
+// on return/online/startup catches up, while the cooldown prevents rapid retries.
+async function autoCloudIfDue(){
+ if(!sb||!user||cloudBusy||!navigator.onLine||now()<nextAutoCloudAt||!cloudWorkPending())return;
+ nextAutoCloudAt=now()+CLOUD_RETRY;
+ await cloudSync(false);
+}
 async function initCloud(){const cfg=cloudConfig();if(!cfg.url||!cfg.key){cloudInfo('Configure Supabase from the Editor → Cloud setup first. Then return here.');return;}
  if(!window.supabase?.createClient){cloudInfo('Supabase library unavailable. Local saving and recovery still work.');return;}
  try{sb=window.supabase.createClient(cfg.url,cfg.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
  const {data,error}=await sb.auth.getSession();if(error)throw error;user=data.session?.user||null;
- sb.auth.onAuthStateChange((ev,session)=>{user=session?.user||null;setTimeout(()=>{if(user)void checkCloud();else showStatus();},0);});
- if(user){cloudInfo('Signed in as '+user.email+' · checking other devices');await checkCloud();}else cloudInfo('Cloud configured, but you are not signed in. Sign in here or in the Editor.');
+ sb.auth.onAuthStateChange((ev,session)=>{user=session?.user||null;setTimeout(()=>{if(user)void checkCloud().then(()=>autoCloudIfDue());else showStatus();},0);});
+ if(user){cloudInfo('Signed in as '+user.email+' · checking other devices');await checkCloud();void autoCloudIfDue();}else cloudInfo('Cloud configured, but you are not signed in. Sign in here or in the Editor.');
  }catch(e){cloudInfo('Supabase connection unavailable: '+e.message);}
 }
 async function updateMeta(id,patch){
@@ -240,11 +254,12 @@ async function checkCloud(){if(!sb||!user||cloudBusy||!navigator.onLine)return;t
  if(!sr.error){for(const x of sr.data||[]){if(!(await get('sessions',x.id)))await put('sessions',{id:x.id,draftId:x.draft_id,draftName:x.draft_name,startedAt:x.started_at,endedAt:x.ended_at,durationMs:x.duration_ms,startWords:x.start_words,endWords:x.end_words,netWords:x.net_words,reason:x.reason,cloudStatus:'complete'});}}
  if(!selectedId&&drafts.length)await switchTo(drafts[0].id);
  renderDraftSelect();if(differences)cloudInfo(`${differences} cloud/local difference(s): neither version was overwritten. Open Recovery to inspect cloud copies; cloud uploads are blocked for affected drafts.`);
- else cloudInfo(`${added?'Imported '+added+' draft(s) from cloud. ':''}Connected as ${user.email}. Local writing remains independent until backed up.`);
+ else if(added||!cloudMessage||!/Cloud backup complete:|Cloud backup incomplete:|Backup failed;|Cloud conflict detected/.test(cloudMessage))cloudInfo(`${added?'Imported '+added+' draft(s) from cloud. ':''}Connected as ${user.email}. Local writing remains independent until backed up.`);
+ else showStatus(); // A routine check must not hide the last confirmed backup or failure.
  }catch(e){if(closedDatabaseError(e))localStatus='Local storage reconnecting…';cloudInfo('Cloud check failed: '+e.message+' — local storage will retry on the next check.');}
 }
 async function cloudSync(force=false){if(!sb||!user||cloudBusy)return;if(!navigator.onLine){cloudInfo('Waiting for connection. Locally saved drafts and backups remain available.');return;}
- if(!(await flushSave(true))){cloudError=true;cloudInfo('Cloud backup stopped: local save was not confirmed. Export .txt before retrying.');return;}cloudBusy=true;showStatus();let uploaded=0,conflicts=0;
+ if(!(await flushSave(true))){cloudError=true;nextAutoCloudAt=now()+CLOUD_RETRY;cloudInfo('Cloud backup stopped: local save was not confirmed. Export .txt before retrying.');return;}cloudBusy=true;showStatus();let uploaded=0,conflicts=0;
  try{const list=await all('drafts');for(const draft of list){if(draft.cloudConflict)continue;
   if(!draft.cloudPending&&draft.cloudRev>=0&&!force)continue;
   let snapshots=(await versionsFor(draft.id)).filter(v=>v.cloudStatus==='pending'&&['cloud-backup','manual','session-end','deletion-protection','tab-conflict','imported'].includes(v.kind)).sort((a,b)=>a.createdAt-b.createdAt);
@@ -266,8 +281,10 @@ async function cloudSync(force=false){if(!sb||!user||cloudBusy)return;if(!naviga
  }
  const sessions=(await all('sessions')).filter(s=>s.cloudStatus!=='complete');
  for(const s of sessions){const {error}=await sb.from('writer_sessions').upsert({id:s.id,draft_id:s.draftId,user_id:user.id,draft_name:s.draftName,started_at:s.startedAt,ended_at:s.endedAt,duration_ms:s.durationMs,start_words:s.startWords,end_words:s.endWords,net_words:s.netWords,reason:s.reason},{onConflict:'id',ignoreDuplicates:true});if(error)throw error;s.cloudStatus='complete';await put('sessions',s);}
- cloudError=conflicts>0;cloudInfo(conflicts?'Cloud backup incomplete: '+conflicts+' draft conflict(s). Neither side was overwritten. Review Recovery before retrying.':'Cloud backup complete: '+uploaded+' recovery version(s) confirmed by Supabase.');
- }catch(e){cloudError=true;cloudInfo('Backup failed; writing remains saved locally. '+e.message);notice('CLOUD BACKUP FAILED. Your local draft is still saved; export .txt as additional protection.',true);}
+ cloudError=conflicts>0;nextAutoCloudAt=now()+(conflicts?CLOUD_RETRY:TIME_15M);
+ if(!conflicts){pendingCloud=false;lastConfirmedCloudAt=now();try{localStorage.setItem('qm_writer_last_cloud_success_v1',String(lastConfirmedCloudAt));}catch(_){}}
+ cloudConfirmedInfo();cloudInfo(conflicts?'Cloud backup incomplete: '+conflicts+' draft conflict(s). Neither side was overwritten. Review Recovery before retrying.':'Cloud backup complete: '+uploaded+' recovery version(s) confirmed by Supabase.');
+ }catch(e){cloudError=true;nextAutoCloudAt=now()+CLOUD_RETRY;cloudInfo('Backup failed; writing remains saved locally. '+e.message);notice('CLOUD BACKUP FAILED. Your local draft is still saved; export .txt as additional protection.',true);}
  finally{cloudBusy=false;showStatus();}
 }
 async function forkConflict(){if(!selected?.cloudConflict){notice('No cloud conflict for this draft.');return;}
@@ -481,8 +498,22 @@ $('downloadCurrent').onclick=()=>$('save').click();
 $('exportAll').onclick=exportArchive;
 $('importArchive').onchange=async e=>{const file=e.target.files?.[0];if(file)try{await importArchive(file);}catch(error){alert('Archive import failed: '+error.message);}e.target.value='';};
 $('sessionsButton').onclick=sessionsDisplay;$('sessionsClose').onclick=()=>$('sessionsOverlay').classList.add('hidden');
-$('cloudButton').onclick=()=>{$('cloudOverlay').classList.remove('hidden');$('cloudInfo').textContent=cloudMessage||'Connect through the Editor cloud settings.';};
+$('cloudButton').onclick=()=>{$('cloudOverlay').classList.remove('hidden');$('cloudInfo').textContent=cloudMessage||'Connect through the Editor cloud settings.';cloudConfirmedInfo();};
 $('cloudClose').onclick=()=>$('cloudOverlay').classList.add('hidden');
+$('backupDirect').onclick=async()=>{
+ const button=$('backupDirect');
+ if(cloudBusy){notice('Cloud backup is already running.');return;}
+ if(!sb||!user){notice('Sign in to Supabase through Cloud before backing up.',true);return;}
+ button.disabled=true;button.textContent='☁ Backing up…';
+ try{
+  await cloudSync(true);
+  const ok=!cloudError&&/Cloud backup complete:/.test(cloudMessage)&&selected&&!selected.cloudPending&&selected.cloudLastText===ed.value;
+  button.textContent=ok?'✓ Cloud saved':'☁ Retry backup';
+  if(ok)notice('Supabase confirmed the current draft backup.');
+  else notice('Cloud backup not confirmed. Check the save status; your local work remains available.',true);
+ }catch(err){button.textContent='☁ Retry backup';notice('Cloud backup failed: '+err.message,true);}
+ finally{button.disabled=false;setTimeout(()=>{if(!button.disabled)button.textContent='☁ Backup now';},4500);}
+};
 $('cloudNow').onclick=()=>cloudSync(true);$('cloudPull').onclick=checkCloud;$('cloudFork').onclick=forkConflict;
 $('cloudSignIn').onclick=async()=>{if(!sb){cloudInfo('Connect Supabase in the Editor first.');return;}const email=$('cloudEmail').value.trim();if(!email)return;const {error}=await sb.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});cloudInfo(error?'Sign-in email failed: '+error.message:'Check email for the sign-in link. Open it in the browser and return to Timed Writer.');};
 $('cloudSignOut').onclick=async()=>{if(sb)await sb.auth.signOut();user=null;cloudInfo('Signed out. Writing still saves locally.');};
@@ -500,6 +531,15 @@ $('editorTransfer').onclick=async()=>{
 $('start').onclick=startTimer;$('reset').onclick=resetTimer;$('tp').onchange=()=>{$('ct').classList.toggle('hidden',$('tp').value!=='custom');resetTimer();};$('ct').onchange=resetTimer;
 $('target').onchange=()=>{$('cTarget').classList.toggle('hidden',$('target').value!=='custom');updateWords();};$('cTarget').oninput=updateWords;
 $('timeUpToggle').checked=loadSetting('timeUpGlow','yes')!=='no';$('glowDuration').value=loadSetting('glowDuration','indefinite');
+// Stored per-browser; affects completed timer only, not red inactivity pressure flashes.
+const savedAlertColor=localStorage.getItem('qm_writer_time_up_color');
+if(['subtle','amber','red'].includes(savedAlertColor))$('timeUpColor').value=savedAlertColor;
+function applyAlertColor(){document.querySelector('header').dataset.alertColor=$('timeUpColor').value;}
+$('timeUpColor').addEventListener('change',()=>{
+ localStorage.setItem('qm_writer_time_up_color',$('timeUpColor').value);
+ applyAlertColor();
+});
+applyAlertColor();
 $('timeUpToggle').onchange=()=>{setSetting('timeUpGlow',$('timeUpToggle').checked?'yes':'no');if(!$('timeUpToggle').checked)clearTimeUp();};
 $('glowDuration').onchange=()=>{setSetting('glowDuration',$('glowDuration').value);if(document.querySelector('header').classList.contains('time-up'))showTimeUp();};
 $('clock').title='Click to dismiss time-up alert';$('clock').onclick=clearTimeUp;
@@ -521,14 +561,14 @@ $('fullscreen').onclick=async()=>{try{if(document.fullscreenElement||document.we
 document.addEventListener('fullscreenchange',()=>{$('fullscreen').textContent=document.fullscreenElement?'Exit full screen':'⛶ Full screen';});
 window.addEventListener('keydown',e=>{const shortcut=e.metaKey||e.ctrlKey;if(shortcut&&e.key.toLowerCase()==='s'){e.preventDefault();$('save').click();}
  if(shortcut&&e.key==='Enter'){e.preventDefault();startTimer();}if(shortcut&&e.shiftKey&&e.key.toLowerCase()==='r'){e.preventDefault();$('rb').click();}});
-window.addEventListener('online',()=>{cloudInfo('Connection restored; retrying pending cloud backups.');void checkCloud().then(()=>cloudSync());});
-window.addEventListener('focus',()=>{void ensureDB().then(()=>{if(user)return checkCloud();}).catch(e=>noteError('Local recovery storage could not reconnect: '+e.message));});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){emergencySave();void flushSave(true).then(ok=>{if(ok)return addVersion(selectedId,ed.value,'tab-hidden');}).catch(e=>noteError('Background recovery failed: '+e.message));}else void ensureDB().then(()=>{if(user)return checkCloud();}).catch(e=>noteError('Local recovery storage could not reconnect: '+e.message));});
+window.addEventListener('online',()=>{cloudInfo('Connection restored; checking for unsent writing.');nextAutoCloudAt=0;void checkCloud().then(()=>autoCloudIfDue());});
+window.addEventListener('focus',()=>{void ensureDB().then(async()=>{if(user){await checkCloud();await autoCloudIfDue();}}).catch(e=>noteError('Local recovery storage could not reconnect: '+e.message));});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){emergencySave();void flushSave(true).then(ok=>{if(ok)return addVersion(selectedId,ed.value,'tab-hidden');}).catch(e=>noteError('Background recovery failed: '+e.message));}else void ensureDB().then(async()=>{if(user){await checkCloud();await autoCloudIfDue();}}).catch(e=>noteError('Local recovery storage could not reconnect: '+e.message));});
 window.addEventListener('pagehide',()=>{emergencySave();void flushSave(true);});
 // Intentionally never auto-restore from a different tab or from Supabase.
 setInterval(()=>{if(run){const p=$('pressure').value;if(p==='off'||!ed.value||now()-last<(p==='custom'?Number($('pressureCustom').value)||25:Number(p))*1000){app.classList.remove('flash');}
  else app.classList.add('flash');}else app.classList.remove('flash');},150);
 setInterval(()=>{void scheduledSave().catch(e=>noteError('Scheduled snapshot failed: '+e.message));},10000);
 setInterval(()=>{if(user&&!cloudBusy)void checkCloud();},45000);
-setInterval(()=>{if(user&&!cloudBusy)void cloudSync();},TIME_15M);
+setInterval(()=>{void autoCloudIfDue().catch(e=>{cloudError=true;nextAutoCloudAt=now()+CLOUD_RETRY;cloudInfo('Automatic backup could not start: '+e.message);});},30000);
 rem=secs();clk();updateWords();void initialize();
