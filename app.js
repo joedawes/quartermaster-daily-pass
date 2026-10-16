@@ -1,5 +1,5 @@
 'use strict';
-// Quartermaster Daily Pass v1.7. All manuscript edits are user-confirmed.
+// Quartermaster Daily Pass v1.8. All manuscript edits are user-confirmed.
 const STORE = 'quartermaster_daily_pass_v1';
 const CLOUD_STORE = 'quartermaster_daily_cloud_v1';
 const SYNC_STORE = 'quartermaster_daily_sync_v1';
@@ -19,6 +19,9 @@ let externalEditorChange=false;
 try { state=JSON.parse(localStorage.getItem(STORE))||blank(); if(!state||!Array.isArray(state.chapters))state=blank(); }catch(_){state=blank();}
 state.theme = state.theme==='light'?'light':'dark';
 let homeVisible=true;
+let inlineEditing=false, inlineChapterId=null, inlineOriginal='', inlineDirty=false;
+const INLINE_RECOVERY_PREFIX='qm_editor_unsaved_inline_v1_';
+const recoveryChecked = new Set();
 let undoStack=[], selectedSuggestion=null, editingSuggestion=null, noteSelectedText='', syncTimer=null, showingOriginal=false;
 let syncMeta; try{syncMeta=JSON.parse(localStorage.getItem(SYNC_STORE))||{};}catch(_){syncMeta={};}
 let dirty=!!syncMeta.dirty, cloudRev=syncMeta.revision??null, cloudUserId=syncMeta.userId||null;
@@ -40,9 +43,9 @@ function persistSyncMeta(){localStorage.setItem(SYNC_STORE,JSON.stringify({dirty
 function touch(){writeLocal(true);render();}
 function current(){return state.chapters.find(c=>c.id===state.activeId)||null;}
 function ensureChapter(c){c.suggestions??=[];c.originalText??=c.text||'';c.text??='';}
-function addChapter(title,text){lastManuscriptOffset=null;$('edit-position-hint').textContent='Tap a passage to choose where editing begins.';homeVisible=false;remember();const c={id:id(),title:title.trim()||`Chapter ${state.chapters.length+1}`,originalText:cleanText(text),text:cleanText(text),suggestions:[],createdAt:Date.now(),updatedAt:Date.now()};state.chapters.push(c);state.activeId=c.id;touch();}
+function addChapter(title,text){if(!allowLeavingInline())return;lastManuscriptOffset=null;$('edit-position-hint').textContent='Tap a passage to choose where editing begins.';homeVisible=false;remember();const c={id:id(),title:title.trim()||`Chapter ${state.chapters.length+1}`,originalText:cleanText(text),text:cleanText(text),suggestions:[],createdAt:Date.now(),updatedAt:Date.now()};state.chapters.push(c);state.activeId=c.id;touch();}
 function mutate(fn){const c=current();if(!c)return;remember();fn(c);c.updatedAt=Date.now();touch();}
-function switchChapter(chId){lastManuscriptOffset=null;$('edit-position-hint').textContent='Tap a passage to choose where editing begins.';homeVisible=false;closeEditor();showingOriginal=false;state.activeId=chId;selectedSuggestion=null;writeLocal(false);render();}
+function switchChapter(chId){if(!allowLeavingInline())return;lastManuscriptOffset=null;$('edit-position-hint').textContent='Tap a passage to choose where editing begins.';homeVisible=false;closeEditor();showingOriginal=false;state.activeId=chId;selectedSuggestion=null;writeLocal(false);render();setTimeout(checkUnfinishedInlineEdit,0);}
 
 function resolveAnchor(s,c){
   const needle=s.original||'';
@@ -88,17 +91,17 @@ function render(){
   $('chapter-title').textContent=c.title;
   $('chapter-subtitle').textContent='Original kept safely · last worked '+timeString(c.updatedAt);
   $('word-count').textContent=countWords(c.text).toLocaleString()+' words';
-  $('manuscript-view').innerHTML=showingOriginal?h(c.originalText):highlightedHTML(c);
+  if(!inlineEditing)$('manuscript-view').innerHTML=showingOriginal?h(c.originalText):highlightedHTML(c);
   $('view-original').textContent=showingOriginal?'View working':'View original';
-  $('add-selection-note').disabled=showingOriginal;
-  $('edit-text').disabled=showingOriginal;
-  $('edit-selection-fab').hidden=showingOriginal||lastManuscriptOffset===null;
+  $('add-selection-note').disabled=showingOriginal||inlineEditing;
+  $('edit-text').disabled=showingOriginal||inlineEditing;
+  $('edit-selection-fab').hidden=showingOriginal||inlineEditing;
   const done=c.suggestions.filter(s=>s.status!=='pending').length,total=c.suggestions.length;
   $('progress-label').textContent=`${done} / ${total} reviewed`;
   $('progress-fill').style.width=total?(100*done/total)+'%':'0%';
   $('review-count').textContent=total+' note'+(total===1?'':'s');
   renderReviews(c);
-  $('undo-btn').disabled=!undoStack.length;
+  $('undo-btn').disabled=inlineEditing||!undoStack.length;
 }
 function orderedReviews(c){
   return [...c.suggestions].sort((a,b)=>{
@@ -126,7 +129,7 @@ function renderReviews(c){
     const tag=s.status==='pending'?s.priority:s.status;
     const canRevert=s.status==='accepted' && s.original && s.replacement!==null && s.replacement!==undefined && resolveRevertAnchor(s,c)>=0;
     return `<article class="review-card ${selectedSuggestion===s.id?'selected':''}" data-card="${h(s.id)}" data-status="${h(s.status)}">
-     <div class="review-top"><span class="tagline"><span class="tag ${h(tag)}">${h(tag==='clear'?'Mechanical':tag==='possible'?'Consider':tag==='later'?'Later':tag)}</span><span class="category">${h(s.type||'note')}</span></span><button class="btn tiny ghost" data-action="locate" data-id="${h(s.id)}" aria-label="Locate suggestion in manuscript">↗ Find</button></div>
+     <div class="review-top"><span class="tagline"><span class="tag ${h(tag)}">${h(tag==='clear'?'Mechanical':tag==='possible'?'Consider':tag==='later'?'Later':tag)}</span><span class="category">${h(s.type||'note')}</span></span><button class="btn tiny ghost" data-action="locate" data-id="${h(s.id)}" aria-label="Locate suggestion in manuscript">↗ Find</button>${s.original&&anchor.position>=0?`<button class="btn tiny ghost" data-action="edit-passage" data-id="${h(s.id)}" title="Edit the anchored manuscript passage directly">Edit passage</button>`:''}</div>
      ${s.original?`<div class="snippet-label">Current / original</div><div class="edit-snippet before">${h(s.original)}</div>`:''}
      ${s.replacement!==null && s.replacement!==undefined && s.original && !observation?`<div class="snippet-label">Suggested</div><div class="edit-snippet after">${h(s.replacement)||'<em>(delete text)</em>'}</div>`:''}
      ${s.note?`<p class="review-note">${h(s.note)}</p>`:''}
@@ -153,8 +156,10 @@ function advanceReview(nextIds){
   selectedSuggestion=null;if(next)selectSuggestion(next);else render();
 }
 function actOnSuggestion(sid,action){
+  if(inlineEditing){notify('Save or cancel manuscript edits before reviewing suggestions.');return;}
   const c=current(),s=c?.suggestions.find(t=>t.id===sid);if(!s)return;
   if(action==='locate'){selectSuggestion(sid);return;}
+  if(action==='edit-passage'){const at=resolveAnchor(s,c).position;if(at<0){alert('This passage is no longer an exact match. Locate it manually with Edit text.');return;}selectedSuggestion=sid;render();const mark=document.querySelector(`mark[data-sid="${CSS.escape(sid)}"]`);if(mark)mark.scrollIntoView({block:'center',behavior:'instant'});beginInlineEdit(at);return;}
   if(action==='edit'){openNote(s);return;}
   if(action==='revert'){
     const pos=resolveRevertAnchor(s,c);
@@ -325,8 +330,10 @@ async function handleAuth(nextUser){
 }
 async function fetchCloud(){const {data,error}=await sb.from('editor_workspace').select('document,revision,updated_at').eq('user_id',user.id).maybeSingle();if(error)throw error;return data;}
 async function pullFromCloud(initial=false){
+  if(inlineEditing){setCloudMessage('Manuscript editing in progress. Save edits before loading cloud changes.');return;}
   if(!user||syncing||conflictBusy)return;
   const row=await fetchCloud();
+  if(inlineEditing){setCloudMessage('Editing in progress. Cloud update deferred until you save.');return;}
   if(!row){cloudRev=null;if(state.chapters.length){dirty=true;persistSyncMeta();await syncToCloud();}else{dirty=false;persistSyncMeta();paintSync();}return;}
   if(cloudRev===row.revision && !initial)return;
   if(dirty && state.chapters.length && (cloudRev!==row.revision||initial)){
@@ -338,6 +345,7 @@ async function pullFromCloud(initial=false){
   persistSyncMeta();writeLocal(false);render();paintSync();setCloudMessage('Cloud version loaded.');
 }
 async function syncToCloud(){
+  if(inlineEditing)return;
   if(!user||!sb||syncing||conflictBusy||!dirty)return;
   syncing=true;paintSync();
   const snapshot=clone(state),saved=JSON.stringify(snapshot),fromRev=cloudRev;
@@ -378,102 +386,134 @@ $('new-chapter').onclick=$('empty-new').onclick=()=>{const dialog=$('chapter-dia
 $('chapter-form').addEventListener('submit',e=>{e.preventDefault();if(e.submitter?.value==='cancel'){$('chapter-dialog').close();return;}addChapter($('chapter-name').value,$('chapter-initial-text').value);$('chapter-dialog').close();});
 $('import-chapter').onclick=$('empty-import').onclick=()=>$('chapter-file').click();
 $('chapter-file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const text=cleanText(await file.text());addChapter(file.name.replace(/\.(txt|md)$/i,''),text);}catch(err){alert('Import failed: '+err.message);}e.target.value='';};
-$('home-btn').onclick=()=>{closeEditor();homeVisible=true;render();};
-$('home-open').onclick=()=>{homeVisible=false;render();};
+$('home-btn').onclick=()=>{if(!allowLeavingInline())return;closeEditor();homeVisible=true;render();};
+$('home-open').onclick=()=>{homeVisible=false;render();setTimeout(checkUnfinishedInlineEdit,0);};
 $('home-import').onclick=()=> $('import-chapter').click();
 $('home-new').onclick=()=> $('new-chapter').click();
 $('chapter-list').addEventListener('click',e=>{const tab=e.target.closest('[data-chapter]');if(tab)switchChapter(tab.dataset.chapter);});
 $('rename-btn').onclick=()=>{const c=current();if(!c)return;const value=prompt('Rename chapter',c.title);if(value&&value.trim())mutate(ch=>ch.title=value.trim());};
-$('delete-chapter').onclick=()=>{const c=current();if(!c||!confirm(`Delete ${c.title}? This removes its working and original copies from the app. Download a backup first if you want to keep them.`))return;remember();state.chapters=state.chapters.filter(ch=>ch.id!==c.id);state.activeId=state.chapters[0]?.id||null;showingOriginal=false;touch();};
-$('view-original').onclick=()=>{showingOriginal=!showingOriginal;render();};
-$('export-txt').onclick=()=>{const c=current();if(c)download(filename(c.title)+'_Clean.txt',c.text);};
+$('delete-chapter').onclick=()=>{if(!allowLeavingInline())return;const c=current();if(!c||!confirm(`Delete ${c.title}? This removes its working and original copies from the app. Download a backup first if you want to keep them.`))return;remember();state.chapters=state.chapters.filter(ch=>ch.id!==c.id);state.activeId=state.chapters[0]?.id||null;showingOriginal=false;touch();};
+$('view-original').onclick=()=>{if(!allowLeavingInline())return;showingOriginal=!showingOriginal;render();};
+$('export-txt').onclick=()=>{const c=current();if(c)download(filename(c.title)+'_Clean.txt',inlineEditing?editableText():c.text);};
 $('backup-btn').onclick=downloadBackup;
 $('restore-btn').onclick=()=>$('backup-file').click();
-$('backup-file').onchange=async e=>{try{const data=JSON.parse(await e.target.files[0].text());const incoming=data.state||data;if(!Array.isArray(incoming.chapters))throw Error('Not a valid Daily Pass backup');if(!confirm('Restore this backup? This replaces all chapters in the app. Download your current backup first.'))return;remember();state=incoming;state.version=1;touch();}catch(err){alert('Restore failed: '+err.message);}e.target.value='';};
+$('backup-file').onchange=async e=>{if(!allowLeavingInline()){e.target.value='';return;}try{const data=JSON.parse(await e.target.files[0].text());const incoming=data.state||data;if(!Array.isArray(incoming.chapters))throw Error('Not a valid Daily Pass backup');if(!confirm('Restore this backup? This replaces all chapters in the app. Download your current backup first.'))return;remember();state=incoming;state.version=1;touch();}catch(err){alert('Restore failed: '+err.message);}e.target.value='';};
 $('theme-btn').onclick=()=>{state.theme=state.theme==='dark'?'light':'dark';writeLocal(true);render();};
-// Find the caret from an actual pointer coordinate. A normal tap often leaves
-// no browser selection, particularly on iPad Safari.
+// v1.8: edit the *displayed manuscript itself*, not a separate full-page textarea.
+// This keeps the original scroll position, so the selected paragraph never jumps away.
 function manuscriptOffsetFromPoint(x,y){
-  const view=$('manuscript-view');
-  let node=null,offset=0;
-  if(document.caretPositionFromPoint){
-    const caret=document.caretPositionFromPoint(x,y);
-    if(caret){node=caret.offsetNode;offset=caret.offset;}
-  }
-  if(!node && document.caretRangeFromPoint){
-    const caret=document.caretRangeFromPoint(x,y);
-    if(caret){node=caret.startContainer;offset=caret.startOffset;}
-  }
+  const view=$('manuscript-view');let node=null,offset=0;
+  if(document.caretPositionFromPoint){const caret=document.caretPositionFromPoint(x,y);if(caret){node=caret.offsetNode;offset=caret.offset;}}
+  if(!node&&document.caretRangeFromPoint){const caret=document.caretRangeFromPoint(x,y);if(caret){node=caret.startContainer;offset=caret.startOffset;}}
   if(!node||!view.contains(node))return null;
-  const range=document.createRange();
-  range.selectNodeContents(view);
+  const range=document.createRange();range.selectNodeContents(view);
   try{range.setEnd(node,offset);}catch(_){return null;}
   return Math.max(0,Math.min(range.toString().length,current()?.text.length??0));
 }
-function manuscriptOffsetFromSelection(){
-  const view=$('manuscript-view'),selection=window.getSelection();
-  if(!selection||!selection.rangeCount||!view.contains(selection.anchorNode))return null;
-  const range=document.createRange();range.selectNodeContents(view);
-  try{range.setEnd(selection.anchorNode,selection.anchorOffset);}catch(_){return null;}
-  return Math.max(0,Math.min(range.toString().length,current()?.text.length??0));
-}
 let lastManuscriptOffset=null;
-function chooseManuscriptPosition(event){
-  if(showingOriginal||!current())return;
-  const fromPoint=manuscriptOffsetFromPoint(event.clientX,event.clientY);
-  const position=fromPoint??manuscriptOffsetFromSelection();
-  if(position===null)return;
-  lastManuscriptOffset=position;
-  const text=current().text,near=text.slice(position,position+46).replace(/\s+/g,' ').trim();
-  $('edit-position-hint').textContent=near?`Editing position set near: “${near}${position+46<text.length?'…':''}”`:'Editing position set at end of chapter';
-  $('edit-text').textContent='Edit here';
-  $('edit-selection-fab').hidden=false;
+function editableText(){
+  const view=$('manuscript-view');
+  // Modern browsers support plaintext-only; DOM content is a single text node
+  // with newlines. innerText is a fallback for browsers inserting block nodes.
+  const plain=view.querySelector('div, p, br')===null ? view.textContent : view.innerText;
+  return cleanText(plain);
 }
-$('manuscript-view').addEventListener('pointerup',chooseManuscriptPosition);
-// On desktop, double-click a spot to open editing at that position directly.
-$('manuscript-view').addEventListener('dblclick',event=>{
-  if(!matchMedia('(pointer: fine)').matches)return;
-  chooseManuscriptPosition(event);openTextEditor();
+function temporaryEditKey(chapterId){return INLINE_RECOVERY_PREFIX+chapterId;}
+function stashInlineEdit(){
+  if(!inlineEditing||!inlineChapterId)return;
+  try{localStorage.setItem(temporaryEditKey(inlineChapterId),JSON.stringify({text:editableText(),savedAt:Date.now()}));}
+  catch(err){notify('Unsaved text could not be protected locally — copy or export it now.');}
+}
+let stashTimer=null;
+function setInlineControls(on){
+  $('edit-text').hidden=on;$('save-inline').hidden=!on;$('cancel-inline').hidden=!on;
+  $('inline-edit-actions').hidden=!on;
+  $('edit-selection-fab').hidden=on||showingOriginal;
+  $('add-selection-note').disabled=on||showingOriginal;
+  $('view-original').disabled=on;
+  $('undo-btn').disabled=on||!undoStack.length;
+  $('review-items').setAttribute('aria-disabled',String(on));
+  $('manuscript-view').classList.toggle('editing-inline',on);
+  $('edit-position-hint').textContent=on?'Editing directly in the manuscript. Save edits or Cancel to finish.':'Double-click text to edit it directly, or choose Edit text.';
+}
+function setCaretAtTextOffset(node,offset){
+  const selection=window.getSelection(),r=document.createRange();
+  const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);let textNode,remaining=offset;
+  while((textNode=walker.nextNode())){
+    if(remaining<=textNode.length){r.setStart(textNode,remaining);r.collapse(true);selection.removeAllRanges();selection.addRange(r);return;}
+    remaining-=textNode.length;
+  }
+  r.selectNodeContents(node);r.collapse(false);selection.removeAllRanges();selection.addRange(r);
+}
+function beginInlineEdit(position=null,recoveredText=null){
+  if(showingOriginal||!current()||inlineEditing)return;
+  const view=$('manuscript-view'),savedScroll=view.scrollTop;
+  inlineEditing=true;inlineChapterId=current().id;inlineOriginal=current().text;inlineDirty=false;
+  view.textContent=recoveredText??inlineOriginal;
+  view.contentEditable='plaintext-only';view.setAttribute('role','textbox');
+  view.setAttribute('aria-multiline','true');view.setAttribute('aria-label','Edit manuscript directly');
+  setInlineControls(true);view.scrollTop=savedScroll;
+  // Do not automatically focus when the toolbar button is used: this prevents
+  // the mobile browser from moving the viewport or opening its keyboard.
+  if(position!==null){view.focus({preventScroll:true});setCaretAtTextOffset(view,position);view.scrollTop=savedScroll;}
+  if(recoveredText!==null&&recoveredText!==inlineOriginal){inlineDirty=true;stashInlineEdit();}
+}
+function finishInlineEdit(save){
+  if(!inlineEditing)return;
+  const view=$('manuscript-view'),chapterId=inlineChapterId,savedScroll=view.scrollTop;
+  const next=editableText();
+  view.contentEditable='false';view.removeAttribute('role');view.removeAttribute('aria-multiline');view.removeAttribute('aria-label');
+  inlineEditing=false;inlineChapterId=null;inlineDirty=false;clearTimeout(stashTimer);
+  setInlineControls(false);
+  if(save&&next!==inlineOriginal){
+    mutate(c=>{c.text=next;for(const s of c.suggestions)if(s.status==='pending')s.position=-1;});
+    notify('Manuscript edits saved locally · cloud sync pending');
+  }else render();
+  view.scrollTop=savedScroll;
+  try{localStorage.removeItem(temporaryEditKey(chapterId));}catch(_){}
+  inlineOriginal='';
+}
+function allowLeavingInline(){
+  if(!inlineEditing)return true;
+  if(editableText()===inlineOriginal){finishInlineEdit(false);return true;}
+  if(!confirm('You have unsaved manuscript edits. Save them before leaving? Press OK to save or Cancel to keep editing.'))return false;
+  finishInlineEdit(true);return true;
+}
+function checkUnfinishedInlineEdit(){
+  if(inlineEditing||homeVisible||!current())return;
+  const chapterId=current().id;if(recoveryChecked.has(chapterId))return;
+  recoveryChecked.add(chapterId);
+  try{
+    const raw=localStorage.getItem(temporaryEditKey(chapterId));if(!raw)return;
+    const saved=JSON.parse(raw);
+    if(typeof saved.text!=='string'||saved.text===current().text){localStorage.removeItem(temporaryEditKey(chapterId));return;}
+    if(confirm('There is an unfinished manuscript edit from a previous browser session. Open it for review? Nothing will overwrite the saved chapter until you click Save edits.'))beginInlineEdit(null,saved.text);
+  }catch(_){}
+}
+function openTextEditor(){beginInlineEdit(lastManuscriptOffset);}
+function closeEditor(){if(inlineEditing)finishInlineEdit(false);}
+$('edit-text').onclick=()=>beginInlineEdit();
+$('edit-selection-fab').onclick=()=>beginInlineEdit();
+$('save-inline').onclick=()=>finishInlineEdit(true);
+$('cancel-inline').onclick=()=>{if(inlineDirty&&!confirm('Discard unsaved manuscript edits?'))return;finishInlineEdit(false);};
+$('floating-save').onclick=()=>finishInlineEdit(true);
+$('floating-cancel').onclick=()=>$('cancel-inline').click();
+$('manuscript-view').addEventListener('input',()=>{
+  if(!inlineEditing)return;
+  inlineDirty=editableText()!==inlineOriginal;
+  notify(inlineDirty?'Unsaved manuscript edits — Save edits to sync':'No changes to save');
+  clearTimeout(stashTimer);stashTimer=setTimeout(stashInlineEdit,250);
 });
-// Scroll the textarea by its actual wrapped-line layout rather than counting
-// newline characters (most manuscript lines wrap several times).
-function scrollEditorToOffset(textarea,at){
-  const style=getComputedStyle(textarea);
-  const mirror=document.createElement('div');
-  Object.assign(mirror.style,{
-    position:'absolute',visibility:'hidden',pointerEvents:'none',top:'0',left:'0',
-    boxSizing:style.boxSizing,width:textarea.getBoundingClientRect().width+'px',
-    font:style.font,letterSpacing:style.letterSpacing,lineHeight:style.lineHeight,
-    padding:style.padding,border:style.border,whiteSpace:'pre-wrap',
-    overflowWrap:'break-word',wordBreak:style.wordBreak,tabSize:style.tabSize
-  });
-  mirror.append(document.createTextNode(textarea.value.slice(0,at)));
-  const caret=document.createElement('span');caret.textContent='\u200b';mirror.append(caret);
-  document.body.append(mirror);
-  const y=caret.offsetTop;
-  mirror.remove();
-  textarea.scrollTop=Math.max(0,y-textarea.clientHeight*0.28);
-}
-function openTextEditor(){
-  if(showingOriginal||!current())return;
-  const view=$('manuscript-view'),offset=lastManuscriptOffset;
-  view.hidden=true;$('edit-position-hint').hidden=true;$('edit-selection-fab').hidden=true;
-  $('text-editor').hidden=false;$('working-text').value=current().text;$('edit-text').disabled=true;
-  const textarea=$('working-text'),at=Math.max(0,Math.min(offset??0,textarea.value.length));
-  if(matchMedia('(max-width:950px)').matches)$('text-editor').scrollIntoView({block:'start',behavior:'instant'});
-  textarea.focus({preventScroll:true});textarea.setSelectionRange(at,at);
-  requestAnimationFrame(()=>scrollEditorToOffset(textarea,at));
-  setTimeout(()=>scrollEditorToOffset(textarea,at),160);
-}
-$('edit-text').onclick=openTextEditor;
-$('edit-selection-fab').onclick=openTextEditor;
-function closeEditor(){
-  $('text-editor').hidden=true;$('manuscript-view').hidden=false;
-  $('edit-position-hint').hidden=false;$('edit-text').disabled=showingOriginal;
-  $('edit-selection-fab').hidden=showingOriginal||lastManuscriptOffset===null;
-}
-$('cancel-text').onclick=closeEditor;
-$('save-text').onclick=()=>{const next=cleanText($('working-text').value);if(next!==current().text)mutate(c=>{c.text=next;for(const s of c.suggestions)if(s.status==='pending')s.position=-1;});closeEditor();};
+$('manuscript-view').addEventListener('dblclick',event=>{
+  if(inlineEditing||showingOriginal||!matchMedia('(pointer:fine)').matches)return;
+  const at=manuscriptOffsetFromPoint(event.clientX,event.clientY);
+  beginInlineEdit(at);
+});
+// Never silently lose work when a browser navigates or refreshes mid-edit.
+window.addEventListener('beforeunload',event=>{
+  if(inlineEditing&&editableText()!==inlineOriginal){stashInlineEdit();event.preventDefault();event.returnValue='';}
+});
+window.addEventListener('pagehide',stashInlineEdit);
 $('review-filter').onchange=()=>{if(current()){selectedSuggestion=null;render();}};
 $('review-items').addEventListener('click',e=>{const btn=e.target.closest('button[data-action]');if(btn)actOnSuggestion(btn.dataset.id,btn.dataset.action);else {const card=e.target.closest('[data-card]');if(card)selectSuggestion(card.dataset.card);}});
 $('manuscript-view').addEventListener('click',e=>{const m=e.target.closest('mark[data-sid]');if(m)selectSuggestion(m.dataset.sid);});
@@ -481,18 +521,18 @@ $('add-note').onclick=()=>openNote(null,'');
 $('add-selection-note').onclick=()=>{const sel=window.getSelection(),text=sel?sel.toString():'';openNote(null,text);};
 $('note-form').onsubmit=e=>{e.preventDefault();if(e.submitter?.value==='cancel'){$('note-dialog').close();return;}if(saveNote())$('note-dialog').close();};
 $('undo-btn').onclick=()=>{if(!undoStack.length)return;const old=undoStack.pop();state=old;touch();};
-$('import-review').onclick=()=>{$('review-json').value='';$('review-import-result').textContent='';$('review-dialog').showModal();};
+$('import-review').onclick=()=>{if(!allowLeavingInline())return;$('review-json').value='';$('review-import-result').textContent='';$('review-dialog').showModal();};
 $('review-cancel').onclick=()=>$('review-dialog').close();
 $('review-file-btn').onclick=()=>$('review-file').click();
 $('review-file').onchange=async e=>{const file=e.target.files[0];if(file)$('review-json').value=await file.text();e.target.value='';};
 $('review-confirm').onclick=()=>{try{const r=importReview($('review-json').value);$('review-dialog').close();if(r.unmatched)alert(`${r.items.length} suggestions imported. ${r.unmatched} passage(s) are missing or ambiguous; these require manual attention.`);}catch(e){$('review-import-result').textContent=e.message;}};
-$('copy-chapter').onclick=async()=>{try{await navigator.clipboard.writeText(current().text);notify('Full working chapter copied');}catch(e){alert('Could not copy text: '+e.message);}};
+$('copy-chapter').onclick=async()=>{try{await navigator.clipboard.writeText(inlineEditing?editableText():current().text);notify('Full working chapter copied');}catch(e){alert('Could not copy text: '+e.message);}};
 $('settings-btn').onclick=()=>{$('review-instructions').value=state.reviewInstructions??DEFAULT_EDITORIAL_PROMPT;$('settings-dialog').showModal();};
 $('settings-close').onclick=()=>$('settings-dialog').close();
 $('settings-save').onclick=()=>{const value=$('review-instructions').value.trim();if(!value){alert('Instructions cannot be empty. Use Reset to Default instead.');return;}remember();state.reviewInstructions=value;touch();$('settings-dialog').close();notify('Review instructions saved · cloud pending');};
 $('settings-reset').onclick=()=>{if(!confirm('Restore the original Daily Pass review instructions?'))return;$('review-instructions').value=DEFAULT_EDITORIAL_PROMPT;remember();state.reviewInstructions=DEFAULT_EDITORIAL_PROMPT;touch();notify('Default review instructions restored');};
 $('chapter-review-notes').addEventListener('change',()=>{const value=$('chapter-review-notes').value;const ch=current();if(ch&&value!==(ch.reviewNotes||''))mutate(c=>{c.reviewNotes=value;});});
-$('copy-prompt').onclick=async()=>{try{const notes=$('chapter-review-notes').value;
+$('copy-prompt').onclick=async()=>{if(!allowLeavingInline())return;try{const notes=$('chapter-review-notes').value;
 if(notes!==(current().reviewNotes||''))mutate(c=>{c.reviewNotes=notes;});
 await navigator.clipboard.writeText(reviewPrompt(current()));notify('Review instructions and chapter copied to clipboard');}catch(e){alert('Clipboard unavailable. Open this app on HTTPS (GitHub Pages) to use this feature.');}};
 $('cloud-btn').onclick=()=>{ $('cloud-url').value=cloudCfg.url||'';$('cloud-key').value=cloudCfg.key||'';$('cloud-dialog').showModal();};
@@ -543,4 +583,4 @@ function importWriterTransfer(){
  }catch(e){alert('Transfer could not be completed safely: '+e.message+'\nYour Timed Writer draft remains unchanged.');}
 }
 // Initial rendering; never embed manuscript text in shipped HTML or repository.
-render();paintSync();importWriterTransfer();initSupabase();
+render();paintSync();importWriterTransfer();initSupabase();setTimeout(checkUnfinishedInlineEdit,350);

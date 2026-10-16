@@ -39,3 +39,16 @@
 /* The landing page is a standalone hub, not a chapter dashboard. */
 body.at-home .sidebar{display:none}
 body.at-home .main-panel{width:100%;max-width:none}
+
+/* Daily Pass v1.8 — actually edit the manuscript in its original reading position. */
+.manuscript-view.editing-inline{outline:2px solid var(--accent);outline-offset:-2px;caret-color:var(--accent);cursor:text;user-select:text;-webkit-user-select:text;}
+.manuscript-view.editing-inline:focus{outline:2px solid var(--accent)}
+#inline-edit-actions[hidden]{display:none!important}
+#save-inline:not([hidden]),#cancel-inline:not([hidden]){display:inline-flex}
+.review-items[aria-disabled="true"]{opacity:.65}
+@media(max-width:950px){
+  #edit-selection-fab:not([hidden]){display:block;position:fixed;right:16px;bottom:calc(18px + env(safe-area-inset-bottom));z-index:30;border-radius:28px;box-shadow:var(--shadow)}
+  #inline-edit-actions:not([hidden]){display:flex;gap:8px;position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:31;background:var(--card);padding:9px;border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow)}
+}
+
+@media(max-width:950px){.manuscript-view.editing-inline{padding-bottom:calc(105px + env(safe-area-inset-bottom))}}

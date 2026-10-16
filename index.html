@@ -52,11 +52,11 @@
         <div class="review-layout">
           <section class="pane manuscript-pane">
             <div class="pane-header"><div><b>MANUSCRIPT</b><span id="word-count" class="muted fine">0 words</span></div>
-              <div class="pane-tools"><button id="copy-chapter" class="btn tiny ghost" title="Copy the entire working chapter">Copy all text</button><button id="view-original" class="btn tiny ghost" title="Toggle between working copy and untouched original">View original</button><button id="add-selection-note" class="btn tiny ghost" title="Select text and attach a note">+ Note on selection</button><button id="edit-text" class="btn tiny outline" title="Tap a passage, then edit from that point">Edit here</button></div>
+              <div class="pane-tools"><button id="copy-chapter" class="btn tiny ghost" title="Copy the entire working chapter">Copy all text</button><button id="view-original" class="btn tiny ghost" title="Toggle between working copy and untouched original">View original</button><button id="add-selection-note" class="btn tiny ghost" title="Select text and attach a note">+ Note on selection</button><button id="edit-text" class="btn tiny outline" title="Edit the manuscript directly in this pane">Edit text</button><button id="save-inline" class="btn tiny primary" type="button" hidden>Save edits</button><button id="cancel-inline" class="btn tiny ghost" type="button" hidden>Cancel</button></div>
             </div>
-            <div id="edit-position-hint" class="edit-position-hint fine muted" aria-live="polite">Tap a passage to choose where editing begins.</div>
+            <div id="edit-position-hint" class="edit-position-hint fine muted" aria-live="polite">To change the manuscript, choose Edit text. You can also double-click a passage on Mac.</div>
             <div id="manuscript-view" class="manuscript-view" tabindex="0"></div>
-            <button id="edit-selection-fab" class="btn primary" type="button" hidden>Edit here</button>
+            <button id="edit-selection-fab" class="btn primary" type="button">Edit text</button><div id="inline-edit-actions" hidden><button id="floating-save" class="btn primary" type="button">Save edits</button><button id="floating-cancel" class="btn outline" type="button">Cancel</button></div>
             <div id="text-editor" class="text-editor" hidden>
               <div class="fine muted">Edit from your selected position, then save. Existing suggestions are checked against the updated wording.</div>
               <textarea id="working-text" spellcheck="true" aria-label="Editable chapter text"></textarea>
@@ -73,7 +73,7 @@
       </div>
     </main>
   </div>
-  <footer class="footer"><span>READ → FIX OBVIOUS → FLAG DOUBT → MOVE ON</span><span id="save-status">Ready · locally saved</span><span class="version-watermark">Daily Pass v1.7</span></footer>
+  <footer class="footer"><span>READ → FIX OBVIOUS → FLAG DOUBT → MOVE ON</span><span id="save-status">Ready · locally saved</span><span class="version-watermark">Daily Pass v1.8</span></footer>
 </div>
 
 <input type="file" id="chapter-file" accept=".txt,.md,text/plain,text/markdown" hidden>
