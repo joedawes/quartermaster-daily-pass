@@ -66,6 +66,126 @@ function resolveRevertAnchor(s,c){
   const first=c.text.indexOf(value);
   return first>=0&&c.text.indexOf(value,first+value.length)===-1?first:-1;
 }
+// UTF-16 offsets match String.slice and the review anchors. No markup in c.text.
+function spans(list,length){
+  const valid=Array.isArray(list)?list.filter(p=>Array.isArray(p)&&Number.isInteger(p[0])&&Number.isInteger(p[1])&&p[0]>=0&&p[0]<p[1]&&p[1]<=length):[];
+  const out=[];
+  for(const [a,b] of valid.sort((x,y)=>x[0]-y[0])){
+    const last=out.at(-1);
+    if(last&&a<=last[1])last[1]=Math.max(last[1],b);
+    else out.push([a,b]);
+  }
+  return out;
+}
+function clipped(ranges,start,end){
+  return ranges.filter(([a,b])=>a<end&&b>start).map(([a,b])=>[Math.max(a,start)-start,Math.min(b,end)-start]);
+}
+function formatted(text,ranges,escape=h,open='<i>',close='</i>'){
+  let out='',at=0;
+  for(const [a,b] of spans(ranges,text.length)){
+    out+=escape(text.slice(at,a))+open+escape(text.slice(a,b))+close;at=b;
+  }
+  return out+escape(text.slice(at));
+}
+function passage(c,start,end=c.text.length){
+  return formatted(c.text.slice(start,end),clipped(spans(c.italics,c.text.length),start,end));
+}
+// Keep exact shared edges and unchanged italic words inside rewritten passages.
+function projectStyle(old,next,ranges,onAmbiguous=()=>{}){
+  if(!ranges.length||!next)return [];
+  if(old===next)return ranges;
+  if(ranges.length===1&&ranges[0][0]===0&&ranges[0][1]===old.length)return [[0,next.length]];
+  let left=0,right=0;
+  while(left<old.length&&old[left]===next[left])left++;
+  while(right<Math.min(old.length,next.length)-left&&old.at(-1-right)===next.at(-1-right))right++;
+  const delta=next.length-old.length,out=[];
+  for(const [a,b] of ranges){
+    const literal=old.slice(a,b),pos=next.indexOf(literal);
+    if(b<=left)out.push([a,b]);
+    else if(a>=old.length-right)out.push([a+delta,b+delta]);
+    else if(pos>=0&&pos===next.lastIndexOf(literal))out.push([pos,pos+literal.length]);
+    else if(a<=left&&b>=old.length-right)out.push([a,b+delta]);
+    else{
+      onAmbiguous();
+      if(a<left)out.push([a,left]);
+      if(b>old.length-right)out.push([next.length-right,b+delta]);
+    }
+  }
+  return spans(out,next.length);
+}
+function reviewReplace(c,t,start,revert){
+  const old=revert?t.replacement:t.original,next=revert?t.original:t.replacement;
+  const end=start+old.length,all=spans(c.italics,c.text.length),inside=clipped(all,start,end);
+  if(!revert)t.originalItalics=inside;
+  const replacement=revert&&Array.isArray(t.originalItalics)?spans(t.originalItalics,next.length):projectStyle(old,next,inside);
+  const shift=(list,n)=>list.map(([a,b])=>[a+n,b+n]);
+  const after=shift(clipped(all,end,c.text.length),start+next.length);
+  c.text=c.text.slice(0,start)+next+c.text.slice(end);
+  c.italics=spans([...clipped(all,0,start),...shift(replacement,start),...after],c.text.length);
+  if(revert)delete t.originalItalics;
+}
+function readEdit(){
+  const view=$('manuscript-view'),text=editableText(),ranges=[];
+  const walker=document.createTreeWalker(view,NodeFilter.SHOW_TEXT);
+  let node,at=0;
+  while((node=walker.nextNode())){
+    // innerText includes line breaks introduced by contenteditable block elements.
+    const value=node.data;if(!value)continue;
+    const pos=text.indexOf(value,at);
+    if(pos<0)continue;
+    at=pos+value.length;
+    if(/italic|oblique/.test(getComputedStyle(node.parentElement).fontStyle))ranges.push([pos,at]);
+  }
+  return {text,italics:spans(ranges,text.length)};
+}
+function editChanged(snapshot){
+  return snapshot.text!==inlineOriginal||JSON.stringify(snapshot.italics)!==JSON.stringify(spans(current().italics,inlineOriginal.length));
+}
+function italicState(){
+  if(!inlineEditing)return;
+  const s=getSelection();
+  const on=!!s&&$('manuscript-view').contains(s.anchorNode)&&document.queryCommandState('italic');
+  for(const id of ['italic','floating-italic'])$(id).setAttribute('aria-pressed',String(on));
+}
+for(const id of ['italic','floating-italic']){
+  $(id).onmousedown=e=>e.preventDefault();
+  $(id).onclick=()=>{
+    const view=$('manuscript-view'),s=getSelection();
+    if(!inlineEditing||!view.contains(s.anchorNode)||!view.contains(s.focusNode)){notify('Select a passage or place the cursor in the manuscript first.');return;}
+    view.focus({preventScroll:true});
+    document.execCommand('italic');italicState();
+  };
+}
+document.addEventListener('selectionchange',italicState);
+$('manuscript-view').addEventListener('keydown',e=>{
+  if(inlineEditing&&(e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==='i'){
+    e.preventDefault();$('italic').click();
+  }
+});
+$('manuscript-view').addEventListener('beforeinput',e=>{
+  if(inlineEditing&&e.inputType.startsWith('format')&&e.inputType!=='formatItalic')e.preventDefault();
+});
+$('manuscript-view').addEventListener('paste',e=>{
+  if(!inlineEditing)return;
+  e.preventDefault();
+  const plain=e.clipboardData?.getData('text/plain');
+  if(plain)document.execCommand('insertText',false,cleanText(plain));
+});
+$('manuscript-view').addEventListener('drop',e=>{if(inlineEditing)e.preventDefault();});
+function rtfText(value){
+  return value.replace(/[\\{}\n\t]|[^\x20-\x7e]/g,ch=>{
+    if(ch==='\n')return '\\par\n';
+    if(ch==='\t')return '\\tab ';
+    if('\\{}'.includes(ch))return '\\'+ch;
+    const n=ch.charCodeAt(0);return '\\u'+(n>32767?n-65536:n)+'?';
+  });
+}
+$('export-rtf').onclick=()=>{
+  const c=inlineEditing?readEdit():current();if(!c)return;
+  const body=formatted(c.text,c.italics,rtfText,'{\\i ','}');
+  download(filename(current().title)+'_Clean.rtf','{\\rtf1\\ansi\\uc1\\deff0{\\fonttbl{\\f0 Georgia;}}\\f0\\fs24 '+body+'}','application/rtf');
+};
+
 function highlightedHTML(c){
   const ranges=[];
   const filter=$('review-filter').value;
@@ -73,8 +193,8 @@ function highlightedHTML(c){
     if(['clear','possible','later'].includes(filter) && s.priority!==filter)continue;const a=resolveAnchor(s,c);if(a.position>=0)ranges.push({...a,end:a.position+s.original.length,id:s.id,priority:s.priority});}
   ranges.sort((a,b)=>a.position-b.position||b.end-a.end);
   let cursor=0,output='';
-  for(const r of ranges){if(r.position<cursor)continue;output+=h(c.text.slice(cursor,r.position));output+=`<mark data-sid="${h(r.id)}" data-kind="${h(r.priority)}" class="${selectedSuggestion===r.id?'selected':''}">${h(c.text.slice(r.position,r.end))}</mark>`;cursor=r.end;}
-  return output+h(c.text.slice(cursor));
+  for(const r of ranges){if(r.position<cursor)continue;output+=passage(c,cursor,r.position);output+=`<mark data-sid="${h(r.id)}" data-kind="${h(r.priority)}" class="${selectedSuggestion===r.id?'selected':''}">${passage(c,r.position,r.end)}</mark>`;cursor=r.end;}
+  return output+passage(c,cursor);
 }
 function renderChapters(){
   const html=state.chapters.map(c=>{ensureChapter(c);const total=c.suggestions.length,done=c.suggestions.filter(s=>s.status!=='pending').length;return `<button class="chapter-tab ${c.id===state.activeId?'current':''}" data-chapter="${h(c.id)}"><span class="chapter-name">${h(c.title)}</span><span class="small-count">${total?`${done}/${total}`:`${countWords(c.text)}w`}</span></button>`;}).join('');
@@ -130,7 +250,7 @@ function renderReviews(c){
     const canRevert=s.status==='accepted' && s.original && s.replacement!==null && s.replacement!==undefined && resolveRevertAnchor(s,c)>=0;
     return `<article class="review-card ${selectedSuggestion===s.id?'selected':''}" data-card="${h(s.id)}" data-status="${h(s.status)}">
      <div class="review-top"><span class="tagline"><span class="tag ${h(tag)}">${h(tag==='clear'?'Mechanical':tag==='possible'?'Consider':tag==='later'?'Later':tag)}</span><span class="category">${h(s.type||'note')}</span></span><button class="btn tiny ghost" data-action="locate" data-id="${h(s.id)}" aria-label="Locate suggestion in manuscript">↗ Find</button>${s.original&&anchor.position>=0?`<button class="btn tiny ghost" data-action="edit-passage" data-id="${h(s.id)}" title="Edit the anchored manuscript passage directly">Edit passage</button>`:''}</div>
-     ${s.original?`<div class="snippet-label">Current / original</div><div class="edit-snippet before">${h(s.original)}</div>`:''}
+     ${s.original?`<div class="snippet-label">Current / original</div><div class="edit-snippet before">${(anchor.position>=0?passage(c,anchor.position,anchor.position+s.original.length):formatted(s.original,s.originalItalics))}</div>`:''}
      ${s.replacement!==null && s.replacement!==undefined && s.original && !observation?`<div class="snippet-label">Suggested</div><div class="edit-snippet after">${h(s.replacement)||'<em>(delete text)</em>'}</div>`:''}
      ${s.note?`<p class="review-note">${h(s.note)}</p>`:''}
      ${actionable && s.original && anchor.position<0?`<div class="anchor-warning">${h(anchor.reason)}. No automatic replacement.</div>`:''}
@@ -167,7 +287,7 @@ function actOnSuggestion(sid,action){
     mutate(ch=>{
       const t=ch.suggestions.find(t=>t.id===sid),at=resolveRevertAnchor(t,ch);
       if(at<0)return;
-      ch.text=ch.text.slice(0,at)+t.original+ch.text.slice(at+t.replacement.length);
+      reviewReplace(ch,t,at,true);
       t.status='pending';t.position=at;delete t.acceptedAt;
       const delta=t.original.length-t.replacement.length;
       for(const other of ch.suggestions){if(other.id!==sid&&other.status==='pending'&&Number.isInteger(other.position)&&other.position>=at+t.replacement.length)other.position+=delta;}
@@ -178,10 +298,14 @@ function actOnSuggestion(sid,action){
   if(action==='accept'){
     if(s.replacement===s.original){alert('This is an observation, not a correction. Use Edit, Skip or Later.');return;}
     const anchor=resolveAnchor(s,c);if(anchor.position<0||s.replacement===null||s.replacement===undefined){alert('This passage cannot be matched safely. Edit the anchor or change the chapter manually.');return;}
+    const affected=clipped(spans(c.italics,c.text.length),anchor.position,anchor.position+s.original.length);
+    let ambiguous=false;
+    projectStyle(s.original,s.replacement,affected,()=>{ambiguous=true;});
+    if(ambiguous&&!confirm('This rewrite changes a partly italic passage. Some emphasis may be lost. Accept and check it afterwards, or cancel to edit the passage manually?'))return;
     mutate(ch=>{
       const t=ch.suggestions.find(t=>t.id===sid),pos=resolveAnchor(t,ch).position;
       if(pos<0)return;
-      ch.text=ch.text.slice(0,pos)+t.replacement+ch.text.slice(pos+t.original.length);
+      reviewReplace(ch,t,pos,false);
       t.status='accepted';t.acceptedAt=Date.now();
       const delta=t.replacement.length-t.original.length;
       for(const other of ch.suggestions){if(other.id!==sid && other.status==='pending' && Number.isInteger(other.position) && other.position>=pos+t.original.length)other.position+=delta;}
@@ -422,19 +546,19 @@ function manuscriptOffsetFromPoint(x,y){
 let lastManuscriptOffset=null;
 function editableText(){
   const view=$('manuscript-view');
-  // Modern browsers support plaintext-only; DOM content is a single text node
-  // with newlines. innerText is a fallback for browsers inserting block nodes.
+  // Preserve literal whitespace unless the browser inserted block line breaks.
   const plain=view.querySelector('div, p, br')===null ? view.textContent : view.innerText;
   return cleanText(plain);
 }
 function temporaryEditKey(chapterId){return INLINE_RECOVERY_PREFIX+chapterId;}
 function stashInlineEdit(){
   if(!inlineEditing||!inlineChapterId)return;
-  try{localStorage.setItem(temporaryEditKey(inlineChapterId),JSON.stringify({text:editableText(),savedAt:Date.now()}));}
+  try{localStorage.setItem(temporaryEditKey(inlineChapterId),JSON.stringify({...readEdit(),savedAt:Date.now()}));}
   catch(err){notify('Unsaved text could not be protected locally — copy or export it now.');}
 }
 let stashTimer=null;
 function setInlineControls(on){
+  $('italic').hidden=!on;
   $('edit-text').hidden=on;$('save-inline').hidden=!on;$('cancel-inline').hidden=!on;
   $('inline-edit-actions').hidden=!on;
   $('edit-selection-fab').hidden=on||showingOriginal;
@@ -443,7 +567,7 @@ function setInlineControls(on){
   $('undo-btn').disabled=on||!undoStack.length;
   $('review-items').setAttribute('aria-disabled',String(on));
   $('manuscript-view').classList.toggle('editing-inline',on);
-  $('edit-position-hint').textContent=on?'Editing directly in the manuscript. Save edits or Cancel to finish.':'Double-click text to edit it directly, or choose Edit text.';
+  $('edit-position-hint').textContent=on?'Select text and use Italic or ⌘I. Paste inserts plain text.':'Double-click text to edit it directly, or choose Edit text.';
 }
 function setCaretAtTextOffset(node,offset){
   const selection=window.getSelection(),r=document.createRange();
@@ -454,28 +578,28 @@ function setCaretAtTextOffset(node,offset){
   }
   r.selectNodeContents(node);r.collapse(false);selection.removeAllRanges();selection.addRange(r);
 }
-function beginInlineEdit(position=null,recoveredText=null){
+function beginInlineEdit(position=null,recoveredText=null,recoveredItalics=[]){
   if(showingOriginal||!current()||inlineEditing)return;
   const view=$('manuscript-view'),savedScroll=view.scrollTop;
   inlineEditing=true;inlineChapterId=current().id;inlineOriginal=current().text;inlineDirty=false;
-  view.textContent=recoveredText??inlineOriginal;
-  view.contentEditable='plaintext-only';view.setAttribute('role','textbox');
+  view.innerHTML=formatted(recoveredText??inlineOriginal,recoveredText===null?current().italics:recoveredItalics);
+  view.contentEditable='true';view.setAttribute('role','textbox');
   view.setAttribute('aria-multiline','true');view.setAttribute('aria-label','Edit manuscript directly');
   setInlineControls(true);view.scrollTop=savedScroll;
   // Do not automatically focus when the toolbar button is used: this prevents
   // the mobile browser from moving the viewport or opening its keyboard.
   if(position!==null){view.focus({preventScroll:true});setCaretAtTextOffset(view,position);view.scrollTop=savedScroll;}
-  if(recoveredText!==null&&recoveredText!==inlineOriginal){inlineDirty=true;stashInlineEdit();}
+  if(recoveredText!==null&&editChanged(readEdit())){inlineDirty=true;stashInlineEdit();}
 }
 function finishInlineEdit(save){
   if(!inlineEditing)return;
   const view=$('manuscript-view'),chapterId=inlineChapterId,savedScroll=view.scrollTop;
-  const next=editableText();
+  const snapshot=readEdit(),next=snapshot.text;
   view.contentEditable='false';view.removeAttribute('role');view.removeAttribute('aria-multiline');view.removeAttribute('aria-label');
   inlineEditing=false;inlineChapterId=null;inlineDirty=false;clearTimeout(stashTimer);
   setInlineControls(false);
-  if(save&&next!==inlineOriginal){
-    mutate(c=>{c.text=next;for(const s of c.suggestions)if(s.status==='pending')s.position=-1;});
+  if(save&&editChanged(snapshot)){
+    mutate(c=>{c.italics=snapshot.italics;c.text=next;if(next!==inlineOriginal)for(const s of c.suggestions)if(s.status==='pending')s.position=-1;});
     notify('Manuscript edits saved locally · cloud sync pending');
   }else render();
   view.scrollTop=savedScroll;
@@ -484,7 +608,7 @@ function finishInlineEdit(save){
 }
 function allowLeavingInline(){
   if(!inlineEditing)return true;
-  if(editableText()===inlineOriginal){finishInlineEdit(false);return true;}
+  if(!editChanged(readEdit())){finishInlineEdit(false);return true;}
   if(!confirm('You have unsaved manuscript edits. Save them before leaving? Press OK to save or Cancel to keep editing.'))return false;
   finishInlineEdit(true);return true;
 }
@@ -495,8 +619,8 @@ function checkUnfinishedInlineEdit(){
   try{
     const raw=localStorage.getItem(temporaryEditKey(chapterId));if(!raw)return;
     const saved=JSON.parse(raw);
-    if(typeof saved.text!=='string'||saved.text===current().text){localStorage.removeItem(temporaryEditKey(chapterId));return;}
-    if(confirm('There is an unfinished manuscript edit from a previous browser session. Open it for review? Nothing will overwrite the saved chapter until you click Save edits.'))beginInlineEdit(null,saved.text);
+    if(typeof saved.text!=='string'||(saved.text===current().text&&JSON.stringify(spans(saved.italics,saved.text.length))===JSON.stringify(spans(current().italics,current().text.length)))){localStorage.removeItem(temporaryEditKey(chapterId));return;}
+    if(confirm('There is an unfinished manuscript edit from a previous browser session. Open it for review? Nothing will overwrite the saved chapter until you click Save edits.'))beginInlineEdit(null,saved.text,saved.italics);
   }catch(_){}
 }
 function openTextEditor(){beginInlineEdit(lastManuscriptOffset);}
@@ -509,7 +633,7 @@ $('floating-save').onclick=()=>finishInlineEdit(true);
 $('floating-cancel').onclick=()=>$('cancel-inline').click();
 $('manuscript-view').addEventListener('input',()=>{
   if(!inlineEditing)return;
-  inlineDirty=editableText()!==inlineOriginal;
+  inlineDirty=editChanged(readEdit());
   notify(inlineDirty?'Unsaved manuscript edits — Save edits to sync':'No changes to save');
   clearTimeout(stashTimer);stashTimer=setTimeout(stashInlineEdit,250);
 });
@@ -520,7 +644,7 @@ $('manuscript-view').addEventListener('dblclick',event=>{
 });
 // Never silently lose work when a browser navigates or refreshes mid-edit.
 window.addEventListener('beforeunload',event=>{
-  if(inlineEditing&&editableText()!==inlineOriginal){stashInlineEdit();event.preventDefault();event.returnValue='';}
+  if(inlineEditing&&editChanged(readEdit())){stashInlineEdit();event.preventDefault();event.returnValue='';}
 });
 window.addEventListener('pagehide',stashInlineEdit);
 $('review-filter').onchange=()=>{if(current()){selectedSuggestion=null;render();}};
