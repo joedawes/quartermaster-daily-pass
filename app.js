@@ -329,10 +329,19 @@ async function handleAuth(nextUser){
   try{await pullFromCloud(true);}catch(e){setCloudMessage('Cloud loading failed: '+e.message);paintSync();}
 }
 async function fetchCloud(){const {data,error}=await sb.from('editor_workspace').select('document,revision,updated_at').eq('user_id',user.id).maybeSingle();if(error)throw error;return data;}
-async function pullFromCloud(initial=false){
+async function pullFromCloud(initial=false,checkRevision=false){
   if(inlineEditing){setCloudMessage('Manuscript editing in progress. Save edits before loading cloud changes.');return;}
   if(!user||syncing||conflictBusy)return;
+  const owner=user.id,startingRevision=cloudRev;
+  const stillCurrent=()=>user?.id===owner&&!syncing&&!conflictBusy&&cloudRev===startingRevision;
+  if(checkRevision&&!initial&&startingRevision!==null){
+    const {data,error}=await sb.from('editor_workspace').select('revision').eq('user_id',owner).maybeSingle();
+    if(error)throw error;
+    if(!stillCurrent()||inlineEditing)return;
+    if(data&&data.revision===startingRevision)return;
+  }
   const row=await fetchCloud();
+  if(!stillCurrent())return;
   if(inlineEditing){setCloudMessage('Editing in progress. Cloud update deferred until you save.');return;}
   if(!row){cloudRev=null;if(state.chapters.length){dirty=true;persistSyncMeta();await syncToCloud();}else{dirty=false;persistSyncMeta();paintSync();}return;}
   if(cloudRev===row.revision && !initial)return;
@@ -545,9 +554,9 @@ $('cloud-sync-now').onclick=async()=>{if(dirty)await syncToCloud();else await pu
 $('conflict-backup').onclick=downloadBackup;
 $('conflict-cloud').onclick=()=>chooseConflict('cloud');
 $('conflict-local').onclick=()=>chooseConflict('local');
-window.addEventListener('online',()=>{if(dirty)scheduleSync();else pullFromCloud().catch(()=>{});});
-window.addEventListener('focus',()=>{if(user&&!dirty)pullFromCloud().catch(()=>{});});
-setInterval(()=>{if(user&&!dirty&&!syncing&&!conflictBusy&&document.visibilityState==='visible')pullFromCloud().catch(()=>{});},25000);
+window.addEventListener('online',()=>{if(dirty)scheduleSync();else pullFromCloud(false,true).catch(()=>{});});
+window.addEventListener('focus',()=>{if(user&&!dirty)pullFromCloud(false,true).catch(()=>{});});
+setInterval(()=>{if(user&&!dirty&&!syncing&&!conflictBusy&&document.visibilityState==='visible')pullFromCloud(false,true).catch(()=>{});},25000);
 
 // Prevent a stale Editor tab from overwriting chapters imported in another tab.
 window.addEventListener('storage',event=>{
