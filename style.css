@@ -52,3 +52,41 @@ body.at-home .main-panel{width:100%;max-width:none}
 }
 
 @media(max-width:950px){.manuscript-view.editing-inline{padding-bottom:calc(105px + env(safe-area-inset-bottom))}}
+
+/* Daily Pass toolbar polish. Presentation only. */
+.topbar{
+  padding:13px clamp(14px,2vw,28px);
+  background:linear-gradient(180deg,var(--card),color-mix(in srgb,var(--card) 86%,var(--bg)));
+  box-shadow:0 2px 8px #0000000a;
+  flex-wrap:wrap;
+}
+.brand-mark{display:flex;align-items:center;justify-content:center;line-height:1;border-radius:12px}
+.brand-mark span{align-self:center;font-size:.75em}
+.top-actions{gap:5px;margin-left:auto}
+.top-actions .btn,.work-actions .btn,.pane-tools .btn,.review-control .btn{
+  border-radius:9px;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease;
+}
+.top-actions .btn{display:inline-flex;align-items:center;justify-content:center;gap:.28em;min-height:36px;font-size:13px;padding:8px 11px;text-decoration:none}
+.top-actions .icon-btn{font-size:21px;padding:0;width:36px;height:36px}
+.top-actions a.btn{border-color:var(--border);background:var(--sub)}
+.top-actions .pill{margin-inline:6px;padding:5px 12px;font-size:11px;font-weight:600}
+.top-actions .pill::before{content:'';display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:currentColor;vertical-align:1px}
+.work-actions{gap:6px;justify-content:flex-end}
+.work-actions .btn{font-size:13px;min-height:36px;padding:8px 11px}
+.pane-header{flex-wrap:wrap;row-gap:9px}
+.pane-tools{gap:4px}
+.pane-tools .btn{padding-inline:8px}
+:is(.top-actions,.work-actions,.pane-tools,.review-control) .btn.ghost:enabled:hover,.top-actions a.btn:hover{background:color-mix(in srgb,var(--accent) 12%,var(--card));border-color:var(--border)}
+:is(.top-actions,.work-actions,.pane-tools,.review-control) .btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:760px){
+  .topbar{gap:10px}
+  .top-actions{margin-left:0;justify-content:flex-start}
+  .work-header{flex-wrap:wrap}
+  .work-actions,.pane-tools{justify-content:flex-start}
+  .top-actions .btn,.work-actions .btn{font-size:12px;padding:7px 8px}
+  .top-actions .icon-btn{font-size:20px}
+  .top-actions .pill{max-width:145px;margin-inline:0}
+}
+@media(prefers-reduced-motion:reduce){
+  :is(.top-actions,.work-actions,.pane-tools,.review-control) .btn{transition:none}
+}
