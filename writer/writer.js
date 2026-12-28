@@ -16,6 +16,7 @@ let lastSavedText='', lastSnapshotText=new Map(), lastSnapshotAt=new Map(), last
 let lastInputAt=0, lastExportAt=now(), lastReminderSnooze=0;
 let run=false, rem=1800, tickTimer=null, runUntil=0, sessionEnded=false, sessionStart=null, activeDuration=0, activeSince=0, last=now(), glowTimeout=null;
 let sb=null, user=null, cloudBusy=false, cloudError=false, pendingCloud=false, cloudMessage='', loadingDraft=false, availableRemote=[];
+let cloudReadOwner=null, cloudDraftStamp=null, cloudVersionIds=null, cloudCheckInFlight=null;
 let nextAutoCloudAt=0, lastConfirmedCloudAt=Number(localStorage.getItem('qm_writer_last_cloud_success_v1'))||0;
 const tabToken=uuid(), sessionTextKey=id=>EMERGENCY_PREFIX+id+'_'+tabToken;
 let localStatus='Starting…';
@@ -37,6 +38,7 @@ async function ensureDB(reopen=false){
  if(db)return db;
  if(!dbOpening){dbOpening=openDB().then(conn=>{
    db=conn;
+   cloudDraftStamp=null;cloudVersionIds=null; // Recheck recovery after reopening local storage.
    conn.onclose=()=>{if(db===conn){db=null;localStatus='Local storage reconnecting…';showStatus();}};
    conn.onversionchange=()=>{try{conn.close();}catch(_){}if(db===conn)db=null;notice('Another tab changed browser storage. The Writer will reconnect before saving.',true);};
    return conn;
@@ -224,9 +226,47 @@ async function updateMeta(id,patch){
  return value;
 }
 async function mergeRemoteVersion(v){if(await get('versions',v.id))return false;await put('versions',{id:v.id,draftId:v.draft_id,text:v.content,words:v.words,kind:v.kind,createdAt:Date.parse(v.created_at)||now(),pinned:!!v.pinned,cloudStatus:'complete'});return true;}
-async function checkCloud(){if(!sb||!user||cloudBusy||!navigator.onLine)return;try{
- const res=await sb.from('writer_drafts').select('id,name,notes,content,revision,updated_at').eq('user_id',user.id).order('updated_at',{ascending:false});if(res.error)throw res.error;
+// Read-side caches only; uploads, local snapshots and conflict rules are unchanged.
+function cloudReadCurrent(owner){return user?.id===owner&&!cloudBusy;}
+async function pullRemoteVersions(owner,force){
+ // A full check still imports every version in the existing 500-row recovery window.
+ // Subsequent checks read IDs only and fetch newly appearing snapshots in small batches.
+ if(force||cloudVersionIds===null){
+  const vr=await sb.from('writer_versions').select('id,draft_id,content,words,kind,pinned,created_at').eq('user_id',owner).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(500);
+  if(vr.error)throw vr.error;if(!cloudReadCurrent(owner))return;
+  for(const v of vr.data||[])await mergeRemoteVersion(v);
+  cloudVersionIds=new Set((vr.data||[]).map(v=>v.id));
+  return;
+ }
+ const meta=await sb.from('writer_versions').select('id').eq('user_id',owner).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(500);
+ if(meta.error)throw meta.error;if(!cloudReadCurrent(owner))return;
+ const ids=(meta.data||[]).map(v=>v.id),seen=new Set(ids.filter(id=>cloudVersionIds.has(id))),missing=ids.filter(id=>!seen.has(id));
+ for(let i=0;i<missing.length;i+=50){
+  const vr=await sb.from('writer_versions').select('id,draft_id,content,words,kind,pinned,created_at').eq('user_id',owner).in('id',missing.slice(i,i+50));
+  if(vr.error)throw vr.error;if(!cloudReadCurrent(owner))return;
+  for(const v of vr.data||[]){await mergeRemoteVersion(v);seen.add(v.id);}
+ }
+ // An ID whose body failed to arrive is not marked as fetched.
+ cloudVersionIds=seen;
+}
+async function checkCloud(force=false){
+ if(!sb||!user||cloudBusy||!navigator.onLine)return;
+ const owner=user.id;
+ if(cloudCheckInFlight){
+  if(force||cloudReadOwner!==owner){await cloudCheckInFlight;return checkCloud(force);}
+  return cloudCheckInFlight;
+ }
+ if(cloudReadOwner!==owner){cloudReadOwner=owner;cloudDraftStamp=null;cloudVersionIds=null;}
+ cloudCheckInFlight=checkCloudOnce(owner,force);
+ try{await cloudCheckInFlight;}finally{cloudCheckInFlight=null;}
+}
+async function checkCloudOnce(owner,force){try{
+ const meta=await sb.from('writer_drafts').select('id,revision,updated_at').eq('user_id',owner);
+ if(meta.error)throw meta.error;if(!cloudReadCurrent(owner))return;
+ const stamp=JSON.stringify((meta.data||[]).map(d=>[d.id,d.revision,d.updated_at]).sort((a,b)=>a[0].localeCompare(b[0])));
  let differences=0,added=0;
+ if(force||cloudDraftStamp!==stamp){
+ const res=await sb.from('writer_drafts').select('id,name,notes,content,revision,updated_at').eq('user_id',owner).order('updated_at',{ascending:false});if(res.error)throw res.error;if(!cloudReadCurrent(owner))return;
  // Remove only a truly untouched placeholder when actual cloud drafts are available.
  if((res.data||[]).length){
   const blanks=drafts.filter(d=>d.name==='Draft 1'&&d.text===''&&d.revision===0&&d.cloudRev===-1);
@@ -247,13 +287,18 @@ async function checkCloud(){if(!sb||!user||cloudBusy||!navigator.onLine)return;t
   if(d.cloudRev===remote.revision&&d.cloudLastText===remote.content){continue;} // local has legitimate unuploaded edits
   // Explicitly preserve remote text without replacing the local draft.
   await addVersion(d.id,remote.content,'cloud-remote',true);await updateMeta(d.id,{cloudConflict:true});differences++;
+  }
+ cloudDraftStamp=stamp;
  }
- const vr=await sb.from('writer_versions').select('id,draft_id,content,words,kind,pinned,created_at').eq('user_id',user.id).order('created_at',{ascending:false}).limit(500);
- if(!vr.error){for(const v of (vr.data||[]))await mergeRemoteVersion(v);}
- const sr=await sb.from('writer_sessions').select('id,draft_id,draft_name,started_at,ended_at,duration_ms,start_words,end_words,net_words,reason').eq('user_id',user.id).order('started_at',{ascending:false}).limit(500);
+ if(!cloudReadCurrent(owner))return;
+ await pullRemoteVersions(owner,force);
+ if(!cloudReadCurrent(owner))return;
+ const sr=await sb.from('writer_sessions').select('id,draft_id,draft_name,started_at,ended_at,duration_ms,start_words,end_words,net_words,reason').eq('user_id',owner).order('started_at',{ascending:false}).limit(500);
+ if(!cloudReadCurrent(owner))return;
  if(!sr.error){for(const x of sr.data||[]){if(!(await get('sessions',x.id)))await put('sessions',{id:x.id,draftId:x.draft_id,draftName:x.draft_name,startedAt:x.started_at,endedAt:x.ended_at,durationMs:x.duration_ms,startWords:x.start_words,endWords:x.end_words,netWords:x.net_words,reason:x.reason,cloudStatus:'complete'});}}
  if(!selectedId&&drafts.length)await switchTo(drafts[0].id);
  renderDraftSelect();if(differences)cloudInfo(`${differences} cloud/local difference(s): neither version was overwritten. Open Recovery to inspect cloud copies; cloud uploads are blocked for affected drafts.`);
+ else if(drafts.some(d=>d.cloudConflict)&&/cloud\/local difference|Cloud conflict detected|Cloud backup incomplete:/.test(cloudMessage))showStatus();
  else if(added||!cloudMessage||!/Cloud backup complete:|Cloud backup incomplete:|Backup failed;|Cloud conflict detected/.test(cloudMessage))cloudInfo(`${added?'Imported '+added+' draft(s) from cloud. ':''}Connected as ${user.email}. Local writing remains independent until backed up.`);
  else showStatus(); // A routine check must not hide the last confirmed backup or failure.
  }catch(e){if(closedDatabaseError(e))localStatus='Local storage reconnecting…';cloudInfo('Cloud check failed: '+e.message+' — local storage will retry on the next check.');}
@@ -514,7 +559,7 @@ $('backupDirect').onclick=async()=>{
  }catch(err){button.textContent='☁ Retry backup';notice('Cloud backup failed: '+err.message,true);}
  finally{button.disabled=false;setTimeout(()=>{if(!button.disabled)button.textContent='☁ Backup now';},4500);}
 };
-$('cloudNow').onclick=()=>cloudSync(true);$('cloudPull').onclick=checkCloud;$('cloudFork').onclick=forkConflict;
+$('cloudNow').onclick=()=>cloudSync(true);$('cloudPull').onclick=()=>checkCloud(true);$('cloudFork').onclick=forkConflict;
 $('cloudSignIn').onclick=async()=>{if(!sb){cloudInfo('Connect Supabase in the Editor first.');return;}const email=$('cloudEmail').value.trim();if(!email)return;const {error}=await sb.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});cloudInfo(error?'Sign-in email failed: '+error.message:'Check email for the sign-in link. Open it in the browser and return to Timed Writer.');};
 $('cloudSignOut').onclick=async()=>{if(sb)await sb.auth.signOut();user=null;cloudInfo('Signed out. Writing still saves locally.');};
 $('editorTransfer').onclick=async()=>{
@@ -569,6 +614,6 @@ window.addEventListener('pagehide',()=>{emergencySave();void flushSave(true);});
 setInterval(()=>{if(run){const p=$('pressure').value;if(p==='off'||!ed.value||now()-last<(p==='custom'?Number($('pressureCustom').value)||25:Number(p))*1000){app.classList.remove('flash');}
  else app.classList.add('flash');}else app.classList.remove('flash');},150);
 setInterval(()=>{void scheduledSave().catch(e=>noteError('Scheduled snapshot failed: '+e.message));},10000);
-setInterval(()=>{if(user&&!cloudBusy)void checkCloud();},45000);
+setInterval(()=>{if(user&&!cloudBusy&&!document.hidden)void checkCloud();},45000);
 setInterval(()=>{void autoCloudIfDue().catch(e=>{cloudError=true;nextAutoCloudAt=now()+CLOUD_RETRY;cloudInfo('Automatic backup could not start: '+e.message);});},30000);
 rem=secs();clk();updateWords();void initialize();
